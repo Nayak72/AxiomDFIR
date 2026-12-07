@@ -1,0 +1,52 @@
+$kind: http-request
+description: ""
+url: "{{baseUrl}}/api/cases/:cid/evidence"
+method: POST
+headers:
+  Content-Type: multipart/form-data
+  Accept: application/json
+pathVariables:
+  - key: cid
+    value: string
+    disabled: false
+    description: "(Required) "
+body:
+  type: formdata
+  content:
+    - type: file
+      key: file
+      src: ""
+      description: "(Required) "
+    - type: text
+      key: source_type
+      value: string
+      description: "(Required) "
+    - type: text
+      key: source_description
+      value: string
+      description: "(Required) "
+    - type: text
+      key: collector
+      value: string
+      description: "(Required) "
+    - type: text
+      key: acquisition_method
+      value: string
+      description: "(Required) "
+    - type: text
+      key: acquired_at
+      value: string
+      description: "(Required) "
+    - type: text
+      key: authorized
+      value: "false"
+      description: "(Required) "
+    - type: text
+      key: synthetic
+      value: "false"
+    - type: text
+      key: provenance_notes
+      value: ""
+settings: {}
+examples: ./.resources/Add Evidence.resources/examples
+order: 2000

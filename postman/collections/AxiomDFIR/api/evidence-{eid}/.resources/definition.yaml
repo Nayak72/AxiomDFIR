@@ -1,0 +1,3 @@
+$kind: collection
+name: evidence/{eid}
+order: 3000

@@ -1,0 +1,9 @@
+$kind: http-request
+description: ""
+url: "{{baseUrl}}/api/research/compare"
+method: POST
+headers:
+  Accept: application/json
+settings: {}
+examples: ./.resources/Research.resources/examples
+order: 5000

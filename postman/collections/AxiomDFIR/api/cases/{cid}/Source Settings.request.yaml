@@ -1,0 +1,22 @@
+$kind: http-request
+description: ""
+url: "{{baseUrl}}/api/cases/:cid/sources"
+method: PATCH
+headers:
+  Content-Type: application/json
+  Accept: application/json
+pathVariables:
+  - key: cid
+    value: string
+    disabled: false
+    description: "(Required) "
+body:
+  type: json
+  content: |-
+    {
+      "key_0": "string",
+      "key_1": true
+    }
+settings: {}
+examples: ./.resources/Source Settings.resources/examples
+order: 10000

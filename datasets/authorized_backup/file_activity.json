@@ -1,0 +1,41 @@
+[
+  {
+    "event_id": "F0",
+    "timestamp": "2026-11-29T09:08:00Z",
+    "username": "backup01",
+    "hostname": "PC01",
+    "file_name": "records.csv",
+    "operation": "backup_started",
+    "access_type": "service",
+    "job_id": "JOB01",
+    "authorization_reference": "AUTH-123",
+    "job_status": "success",
+    "destination_ip": "198.51.100.20"
+  },
+  {
+    "event_id": "F1",
+    "timestamp": "2026-11-29T09:09:00Z",
+    "username": "backup01",
+    "hostname": "PC01",
+    "file_name": "records.csv",
+    "operation": "backup_started",
+    "access_type": "service",
+    "job_id": "JOB01",
+    "authorization_reference": "AUTH-123",
+    "job_status": "success",
+    "destination_ip": "198.51.100.20"
+  },
+  {
+    "event_id": "F2",
+    "timestamp": "2026-11-29T09:10:00Z",
+    "username": "backup01",
+    "hostname": "PC01",
+    "file_name": "records.csv",
+    "operation": "backup_completed",
+    "access_type": "service",
+    "job_id": "JOB01",
+    "authorization_reference": "AUTH-123",
+    "job_status": "success",
+    "destination_ip": "198.51.100.20"
+  }
+]

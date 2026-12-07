@@ -1,0 +1,79 @@
+$kind: http-example
+request:
+  url: "{{baseUrl}}/api/cases/:cid/evidence"
+  method: POST
+  headers:
+    Accept: application/json
+  pathVariables:
+    - key: cid
+      value: string
+      disabled: false
+      description: "(Required) "
+  body:
+    type: formdata
+    content:
+      - type: file
+        key: file
+        src: ""
+        description: "(Required) "
+      - type: text
+        key: source_type
+        value: string
+        description: "(Required) "
+      - type: text
+        key: source_description
+        value: string
+        description: "(Required) "
+      - type: text
+        key: collector
+        value: string
+        description: "(Required) "
+      - type: text
+        key: acquisition_method
+        value: string
+        description: "(Required) "
+      - type: text
+        key: acquired_at
+        value: string
+        description: "(Required) "
+      - type: text
+        key: authorized
+        value: "false"
+        description: "(Required) "
+      - type: text
+        key: synthetic
+        value: "false"
+        description: ""
+      - type: text
+        key: provenance_notes
+        value: ""
+        description: ""
+response:
+  statusCode: 422
+  statusText: Unprocessable Entity (WebDAV) (RFC 4918)
+  headers:
+    Content-Type: application/json
+  body:
+    type: json
+    content: |-
+      {
+        "detail": [
+          {
+            "loc": [
+              "string",
+              "string"
+            ],
+            "msg": "string",
+            "type": "string"
+          },
+          {
+            "loc": [
+              "string",
+              "string"
+            ],
+            "msg": "string",
+            "type": "string"
+          }
+        ]
+      }
+order: 2000

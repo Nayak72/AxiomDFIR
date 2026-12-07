@@ -1,0 +1,4 @@
+event_id,timestamp,hostname,source_ip,destination_ip,bytes,direction,expected_transfer
+N0,2026-11-29T09:12:00Z,PC01,192.0.2.10,198.51.100.20,120000000,outbound,false
+N1,2026-11-29T09:13:00Z,PC01,192.0.2.10,198.51.100.20,1000,outbound,false
+N2,2026-11-29T09:14:00Z,PC01,192.0.2.10,198.51.100.20,1000,outbound,false

@@ -1,0 +1,23 @@
+$kind: http-request
+description: ""
+url: "{{baseUrl}}/api/cases/:cid/response"
+method: POST
+headers:
+  Content-Type: application/json
+  Accept: application/json
+pathVariables:
+  - key: cid
+    value: string
+    disabled: false
+    description: "(Required) "
+body:
+  type: json
+  content: |-
+    {
+      "severity": "medium",
+      "ongoing_harm": false,
+      "volatile_evidence_available": false
+    }
+settings: {}
+examples: ./.resources/Response.resources/examples
+order: 1000

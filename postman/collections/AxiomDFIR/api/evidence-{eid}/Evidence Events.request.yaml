@@ -1,0 +1,14 @@
+$kind: http-request
+description: ""
+url: "{{baseUrl}}/api/evidence/:eid/events"
+method: GET
+headers:
+  Accept: application/json
+pathVariables:
+  - key: eid
+    value: string
+    disabled: false
+    description: "(Required) "
+settings: {}
+examples: ./.resources/Evidence Events.resources/examples
+order: 4000

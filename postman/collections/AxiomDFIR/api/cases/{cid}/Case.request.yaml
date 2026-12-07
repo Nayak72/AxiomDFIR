@@ -1,0 +1,14 @@
+$kind: http-request
+description: ""
+url: "{{baseUrl}}/api/cases/:cid"
+method: GET
+headers:
+  Accept: application/json
+pathVariables:
+  - key: cid
+    value: string
+    disabled: false
+    description: "(Required) "
+settings: {}
+examples: ./.resources/Case.resources/examples
+order: 1000

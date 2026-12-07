@@ -1,0 +1,299 @@
+{
+  "results": [
+    {
+      "entropy_reduction": 0.7672493539554243,
+      "scenario": "account_compromise",
+      "strategy": "exhaustive",
+      "collection_order": [
+        "network",
+        "file_activity",
+        "authentication"
+      ],
+      "sources_examined": 3,
+      "estimated_cost": 12,
+      "final_hypothesis": "account_compromise",
+      "final_support": 0.8482029598308668,
+      "final_entropy": 0.6248978697091104,
+      "outcome": "correct",
+      "contradictory_evidence_uncollected": false,
+      "expected_abstention": false
+    },
+    {
+      "entropy_reduction": 0.7672493539554243,
+      "scenario": "account_compromise",
+      "strategy": "static",
+      "collection_order": [
+        "network",
+        "file_activity",
+        "authentication"
+      ],
+      "sources_examined": 3,
+      "estimated_cost": 12,
+      "final_hypothesis": "account_compromise",
+      "final_support": 0.8482029598308668,
+      "final_entropy": 0.6248978697091104,
+      "outcome": "correct",
+      "contradictory_evidence_uncollected": false,
+      "expected_abstention": false
+    },
+    {
+      "entropy_reduction": 0.7470972253795053,
+      "scenario": "account_compromise",
+      "strategy": "adaptive",
+      "collection_order": [
+        "network",
+        "authentication"
+      ],
+      "sources_examined": 2,
+      "estimated_cost": 7,
+      "final_hypothesis": "account_compromise",
+      "final_support": 0.8717948717948718,
+      "final_entropy": 0.6450499982850294,
+      "outcome": "correct",
+      "contradictory_evidence_uncollected": false,
+      "expected_abstention": false
+    },
+    {
+      "entropy_reduction": 1.0916997671537323,
+      "scenario": "authorized_backup",
+      "strategy": "exhaustive",
+      "collection_order": [
+        "network",
+        "file_activity",
+        "authentication"
+      ],
+      "sources_examined": 3,
+      "estimated_cost": 12,
+      "final_hypothesis": "authorized_backup",
+      "final_support": 0.9531772575250836,
+      "final_entropy": 0.3004474565108023,
+      "outcome": "inconclusive",
+      "contradictory_evidence_uncollected": false,
+      "expected_abstention": false
+    },
+    {
+      "entropy_reduction": 1.0916997671537323,
+      "scenario": "authorized_backup",
+      "strategy": "static",
+      "collection_order": [
+        "network",
+        "file_activity",
+        "authentication"
+      ],
+      "sources_examined": 3,
+      "estimated_cost": 12,
+      "final_hypothesis": "authorized_backup",
+      "final_support": 0.9531772575250836,
+      "final_entropy": 0.3004474565108023,
+      "outcome": "inconclusive",
+      "contradictory_evidence_uncollected": false,
+      "expected_abstention": false
+    },
+    {
+      "entropy_reduction": 1.0916997671537323,
+      "scenario": "authorized_backup",
+      "strategy": "adaptive",
+      "collection_order": [
+        "network",
+        "authentication",
+        "file_activity"
+      ],
+      "sources_examined": 3,
+      "estimated_cost": 12,
+      "final_hypothesis": "authorized_backup",
+      "final_support": 0.9531772575250836,
+      "final_entropy": 0.3004474565108023,
+      "outcome": "inconclusive",
+      "contradictory_evidence_uncollected": false,
+      "expected_abstention": false
+    },
+    {
+      "entropy_reduction": 0.39032358059907124,
+      "scenario": "contradictory_evidence",
+      "strategy": "exhaustive",
+      "collection_order": [
+        "network",
+        "file_activity",
+        "authentication"
+      ],
+      "sources_examined": 3,
+      "estimated_cost": 12,
+      "final_hypothesis": "authorized_backup",
+      "final_support": 0.7142857142857142,
+      "final_entropy": 1.0018236430654635,
+      "outcome": "inconclusive",
+      "contradictory_evidence_uncollected": false,
+      "expected_abstention": false
+    },
+    {
+      "entropy_reduction": 0.39032358059907124,
+      "scenario": "contradictory_evidence",
+      "strategy": "static",
+      "collection_order": [
+        "network",
+        "file_activity",
+        "authentication"
+      ],
+      "sources_examined": 3,
+      "estimated_cost": 12,
+      "final_hypothesis": "authorized_backup",
+      "final_support": 0.7142857142857142,
+      "final_entropy": 1.0018236430654635,
+      "outcome": "inconclusive",
+      "contradictory_evidence_uncollected": false,
+      "expected_abstention": false
+    },
+    {
+      "entropy_reduction": 0.7470972253795053,
+      "scenario": "contradictory_evidence",
+      "strategy": "adaptive",
+      "collection_order": [
+        "network",
+        "authentication"
+      ],
+      "sources_examined": 2,
+      "estimated_cost": 7,
+      "final_hypothesis": "account_compromise",
+      "final_support": 0.8717948717948718,
+      "final_entropy": 0.6450499982850294,
+      "outcome": "incorrect",
+      "contradictory_evidence_uncollected": true,
+      "expected_abstention": false
+    },
+    {
+      "entropy_reduction": 0.0,
+      "scenario": "incomplete_evidence",
+      "strategy": "exhaustive",
+      "collection_order": [
+        "network"
+      ],
+      "sources_examined": 1,
+      "estimated_cost": 4,
+      "final_hypothesis": "account_compromise",
+      "final_support": 0.4444444444444445,
+      "final_entropy": 1.3921472236645347,
+      "outcome": "inconclusive",
+      "contradictory_evidence_uncollected": false,
+      "expected_abstention": true
+    },
+    {
+      "entropy_reduction": 0.0,
+      "scenario": "incomplete_evidence",
+      "strategy": "static",
+      "collection_order": [
+        "network"
+      ],
+      "sources_examined": 1,
+      "estimated_cost": 4,
+      "final_hypothesis": "account_compromise",
+      "final_support": 0.4444444444444445,
+      "final_entropy": 1.3921472236645347,
+      "outcome": "inconclusive",
+      "contradictory_evidence_uncollected": false,
+      "expected_abstention": true
+    },
+    {
+      "entropy_reduction": 0.0,
+      "scenario": "incomplete_evidence",
+      "strategy": "adaptive",
+      "collection_order": [
+        "network"
+      ],
+      "sources_examined": 1,
+      "estimated_cost": 4,
+      "final_hypothesis": "account_compromise",
+      "final_support": 0.4444444444444445,
+      "final_entropy": 1.3921472236645347,
+      "outcome": "inconclusive",
+      "contradictory_evidence_uncollected": false,
+      "expected_abstention": true
+    },
+    {
+      "entropy_reduction": 0.8643351324114747,
+      "scenario": "insider_misuse",
+      "strategy": "exhaustive",
+      "collection_order": [
+        "network",
+        "file_activity",
+        "authentication"
+      ],
+      "sources_examined": 3,
+      "estimated_cost": 12,
+      "final_hypothesis": "insider_misuse",
+      "final_support": 0.893723849372385,
+      "final_entropy": 0.52781209125306,
+      "outcome": "correct",
+      "contradictory_evidence_uncollected": false,
+      "expected_abstention": false
+    },
+    {
+      "entropy_reduction": 0.8643351324114747,
+      "scenario": "insider_misuse",
+      "strategy": "static",
+      "collection_order": [
+        "network",
+        "file_activity",
+        "authentication"
+      ],
+      "sources_examined": 3,
+      "estimated_cost": 12,
+      "final_hypothesis": "insider_misuse",
+      "final_support": 0.893723849372385,
+      "final_entropy": 0.52781209125306,
+      "outcome": "correct",
+      "contradictory_evidence_uncollected": false,
+      "expected_abstention": false
+    },
+    {
+      "entropy_reduction": 0.8643351324114747,
+      "scenario": "insider_misuse",
+      "strategy": "adaptive",
+      "collection_order": [
+        "network",
+        "authentication",
+        "file_activity"
+      ],
+      "sources_examined": 3,
+      "estimated_cost": 12,
+      "final_hypothesis": "insider_misuse",
+      "final_support": 0.893723849372385,
+      "final_entropy": 0.52781209125306,
+      "outcome": "correct",
+      "contradictory_evidence_uncollected": false,
+      "expected_abstention": false
+    }
+  ],
+  "metrics": {
+    "exhaustive": {
+      "correct_rate": 0.4,
+      "incorrect_rate": 0.0,
+      "inconclusive_rate": 0.6,
+      "sources_examined": 13,
+      "estimated_cost": 52,
+      "acquisition_reduction_percent": 0.0,
+      "cost_reduction_percent": 0.0
+    },
+    "static": {
+      "correct_rate": 0.4,
+      "incorrect_rate": 0.0,
+      "inconclusive_rate": 0.6,
+      "sources_examined": 13,
+      "estimated_cost": 52,
+      "acquisition_reduction_percent": 0.0,
+      "cost_reduction_percent": 0.0
+    },
+    "adaptive": {
+      "correct_rate": 0.4,
+      "incorrect_rate": 0.2,
+      "inconclusive_rate": 0.4,
+      "sources_examined": 11,
+      "estimated_cost": 42,
+      "acquisition_reduction_percent": 15.384615384615385,
+      "cost_reduction_percent": 19.23076923076923
+    }
+  },
+  "limitations": [
+    "Synthetic scenarios and modeled collection costs are not generalizable.",
+    "Automatic sufficiency is not investigator review."
+  ]
+}

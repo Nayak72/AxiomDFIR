@@ -1,0 +1,17 @@
+import os, sqlite3
+from pathlib import Path
+ROOT=Path(os.environ.get('AXIOM_STORAGE',Path(__file__).parent/'storage')).resolve()
+ROOT.mkdir(parents=True,exist_ok=True)
+DB=ROOT/'axiom.sqlite3'
+def connect():
+ c=sqlite3.connect(DB); c.row_factory=sqlite3.Row; c.execute('PRAGMA foreign_keys=ON'); return c
+
+def init():
+ with connect() as c:
+  c.executescript('''
+  CREATE TABLE IF NOT EXISTS cases(id TEXT PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL,created_at TEXT NOT NULL,scenario TEXT, sources TEXT NOT NULL, review TEXT, response TEXT);
+  CREATE TABLE IF NOT EXISTS evidence(id TEXT PRIMARY KEY,case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,original_filename TEXT NOT NULL,stored_filename TEXT NOT NULL,source_type TEXT NOT NULL,metadata TEXT NOT NULL,sha256 TEXT NOT NULL,integrity_status TEXT NOT NULL,uploaded_at TEXT NOT NULL, file_size INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY,case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,evidence_id TEXT NOT NULL REFERENCES evidence(id) ON DELETE CASCADE,source_type TEXT NOT NULL,timestamp_utc TEXT NOT NULL,raw_reference TEXT NOT NULL,details TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS custody_history(id TEXT PRIMARY KEY,evidence_id TEXT NOT NULL REFERENCES evidence(id) ON DELETE CASCADE,action TEXT NOT NULL,performed_by TEXT NOT NULL,timestamp TEXT NOT NULL,details TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS investigation_results(id TEXT PRIMARY KEY,case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,signature TEXT NOT NULL,timestamp TEXT NOT NULL,result TEXT NOT NULL);
+  ''')

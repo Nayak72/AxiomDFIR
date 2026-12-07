@@ -1,0 +1,15 @@
+$kind: http-request
+name: Investigate
+description: ""
+url: "{{baseUrl}}/api/cases/:cid/investigate"
+method: POST
+headers:
+  Accept: application/json
+pathVariables:
+  - key: cid
+    value: string
+    disabled: false
+    description: "(Required) "
+settings: {}
+examples: ./.resources/Investigate-1.resources/examples
+order: 8000

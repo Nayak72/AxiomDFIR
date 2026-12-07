@@ -1,0 +1,4 @@
+event_id,timestamp,username,hostname,file_name,operation,sensitive,access_type
+F0,2026-11-29T09:08:00Z,employee01,PC01,records.csv,read,true,interactive
+F1,2026-11-29T09:09:00Z,employee01,PC01,records.csv,read,true,interactive
+F2,2026-11-29T09:10:00Z,employee01,PC01,records.csv,read,true,interactive

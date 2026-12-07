@@ -1,0 +1,14 @@
+$kind: http-request
+description: ""
+url: "{{baseUrl}}/api/evidence/:eid/custody"
+method: GET
+headers:
+  Accept: application/json
+pathVariables:
+  - key: eid
+    value: string
+    disabled: false
+    description: "(Required) "
+settings: {}
+examples: ./.resources/History Custody.resources/examples
+order: 3000

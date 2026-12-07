@@ -1,0 +1,14 @@
+$kind: http-request
+description: ""
+url: "{{baseUrl}}/api/demo/:cid/reset"
+method: POST
+headers:
+  Accept: application/json
+pathVariables:
+  - key: cid
+    value: string
+    disabled: false
+    description: "(Required) "
+settings: {}
+examples: ./.resources/Reset.resources/examples
+order: 2000
