@@ -9,7 +9,13 @@ request:
     content: |-
       {
         "name": "string",
-        "description": ""
+        "description": "",
+        "investigator": "",
+        "severity": "medium",
+        "scope": {
+          "key_0": false,
+          "key_1": "string"
+        }
       }
 response:
   statusCode: 201

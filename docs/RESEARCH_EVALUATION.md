@@ -9,3 +9,13 @@ Run `backend/.venv/bin/python scripts/run_experiments.py` from the project root 
 | Adaptive | 11 | 42 min | 2/5 | 1/5 | 2/5 |
 
 Adaptive used 15.4% fewer sources and 19.2% less modeled cost than exhaustive here, but it incorrectly supported account compromise in the contradictory case because it stopped before collecting the backup records. This small, synthetic comparison cannot establish real-world performance. Inconclusive cases remain in the denominator. Authorized backup is inconclusive under the conservative unreviewed-contradiction rule even when its model support is high.
+
+## V2 comparison
+
+The preserved original baseline remains in `research_results.json`. The reproducible comparison with the proposed contradiction-aware policy is in `research_results_v2.json`. On the same five fixtures, V2 collected 13 sources at 52 modeled minutes, with 2 correct, 0 incorrect and 3 inconclusive. V1 collected 11 sources at 42 modeled minutes, with 2 correct, 1 incorrect and 2 inconclusive. The V2 checkpoint is based on model-predicted outcomes and available unexamined file evidence; it is a proposed safeguard, not a validated forensic standard. It collects more evidence in these fixtures and cannot establish generalizable effectiveness.
+
+## Expanded fixtures and configurable runs
+
+`research_results_expanded.json` records the default run on the 10–12-record fixtures; `research_results_v2.json` and `research_results.json` preserve earlier output. The Research Lab can select cases, original or expanded fixtures, support and risk thresholds, ranking mode and modeled costs; it exports the run configuration and results as JSON or its per-case table as CSV. The expanded default run examines 13 sources for exhaustive, 13 for static, 11 for adaptive V1, and 13 for adaptive V2. V1 has one incorrect supported conclusion after stopping before a contradictory source; V2 is inconclusive on that case after acquiring it. These results are synthetic and are not evidence of generalizable forensic accuracy.
+
+The missed-contradiction metric is an evaluation-only audit of available but uncollected fixture observations after a strategy stops. It compares their modeled effect with the early leading hypothesis and does not feed those observations back into the acquisition policy. It cannot detect evidence absent from the fixtures or independently establish what happened.

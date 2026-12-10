@@ -7,3 +7,5 @@ __pycache__/
 .env
 
 backend/.venv312/
+frontend/test-results/
+frontend/playwright-report/

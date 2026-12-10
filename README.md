@@ -54,3 +54,13 @@ npm run build
 ```
 
 If a development server cannot bind, check that ports 8000 and 5173 are free and that local socket access is permitted. If the interface cannot reach the API, check the API URL and CORS origins. Untrusted CSV/JSON is data, never executable code. Do not commit the storage directory or private evidence.
+
+## V2 investigation updates
+
+Case scope and investigator details can be edited on Overview. Only events matching the documented scope are used for model observations; evidence remains in the vault. The investigation view exposes cost-aware or information-gain-only ranking and predicted outcomes. The contradiction-aware checkpoint is an illustrative proposal and does not inspect unreleased demo files. Historical reviewed findings are marked outdated when material evidence changes. Explicit investigation, verification and report generation check stored bytes; routine page reads do not create verification custody entries. Summary and detailed PDF reports are available in Response & Report. See [the V2 comparison](docs/research_results_v2.json) and [known limitations](docs/KNOWN_LIMITATIONS.md).
+
+The Evidence Vault provides an inventory, filters and an inspector for provenance, integrity, records and custody. The Overview includes guided demo links. Use Ctrl/Command+K outside text fields for local navigation commands. Response & Report supports review notes, documented disagreement and contradiction acknowledgment, advisory action checklists, historical reviews and an embedded detailed PDF preview. Research Lab runs configurable experiments on either the original or expanded synthetic fixtures and exports JSON/CSV. The detailed report lists source-linked event relationships; the graph and replay visualize them.
+
+Browser workflow tests: from `frontend`, run `npm run test:e2e` after installing dependencies with `npm install`. The tests start isolated local servers and use `/usr/bin/google-chrome` and `backend/.venv312/bin/python` by default. Override with `AXIOM_CHROME` and `AXIOM_TEST_PYTHON` as needed.
+
+The browser suite includes automated WCAG checks for the six primary views, a keyboard navigation and dialog-focus check, and a narrow-screen replay workflow. Automated checks do not replace manual assistive-technology testing. Graph and research chart code loads on demand.

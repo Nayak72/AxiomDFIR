@@ -1,1 +1,17 @@
-{"network_outbound_bytes":100000000,"network_window_minutes":5,"authentication_failures":2,"authentication_window_minutes":5,"support_threshold":0.8,"contradiction_likelihood_ratio":3,"costs_minutes":{"authentication":3,"file_activity":5,"network":4}}
+{
+  "network_outbound_bytes": 100000000,
+  "network_window_minutes": 5,
+  "authentication_failures": 2,
+  "authentication_window_minutes": 5,
+  "support_threshold": 0.8,
+  "contradiction_likelihood_ratio": 3,
+  "costs_minutes": {
+    "authentication": 3,
+    "file_activity": 5,
+    "network": 4
+  },
+  "contradiction_risk_threshold": 0.2,
+  "normal_auth_min_records": 2,
+  "normal_auth_min_span_minutes": 2,
+  "backup_job_window_minutes": 30
+}

@@ -1,9 +1,17 @@
 $kind: http-request
-description: ""
+description: Local backend readiness and model version.
 url: "{{baseUrl}}/api/health"
 method: GET
 headers:
   Accept: application/json
-settings: {}
-examples: ./.resources/Health.resources/examples
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Backend and model are available", function () {
+        pm.response.to.have.status(200);
+        const result = pm.response.json();
+        pm.expect(result.status).to.eql("ok");
+        pm.expect(result.model_version).to.eql("1.0.0");
+      });
 order: 1000

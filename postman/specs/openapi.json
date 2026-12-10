@@ -126,7 +126,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CaseIn"
+                "$ref": "#/components/schemas/CasePatch"
               }
             }
           }
@@ -494,10 +494,10 @@
         }
       }
     },
-    "/api/cases/{cid}/investigation": {
-      "get": {
+    "/api/cases/{cid}/investigate": {
+      "post": {
         "summary": "Investigate",
-        "operationId": "investigate_api_cases__cid__investigation_get",
+        "operationId": "investigate_api_cases__cid__investigate_post",
         "parameters": [
           {
             "name": "cid",
@@ -531,10 +531,10 @@
         }
       }
     },
-    "/api/cases/{cid}/investigate": {
-      "post": {
-        "summary": "Investigate",
-        "operationId": "investigate_api_cases__cid__investigate_post",
+    "/api/cases/{cid}/investigation": {
+      "get": {
+        "summary": "Current Investigation",
+        "operationId": "current_investigation_api_cases__cid__investigation_get",
         "parameters": [
           {
             "name": "cid",
@@ -747,6 +747,51 @@
           }
         }
       },
+      "patch": {
+        "summary": "Update Response Checklist",
+        "operationId": "update_response_checklist_api_cases__cid__response_patch",
+        "parameters": [
+          {
+            "name": "cid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Cid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResponseChecklistIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
       "get": {
         "summary": "Get Response",
         "operationId": "get_response_api_cases__cid__response_get",
@@ -795,6 +840,26 @@
             "schema": {
               "type": "string",
               "title": "Cid"
+            }
+          },
+          {
+            "name": "report_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "detailed",
+              "title": "Report Type"
+            }
+          },
+          {
+            "name": "preview",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Preview"
             }
           }
         ],
@@ -956,6 +1021,38 @@
         }
       }
     },
+    "/api/demo/invalidation-demo": {
+      "post": {
+        "summary": "Disposable Invalidation Demo",
+        "operationId": "disposable_invalidation_demo_api_demo_invalidation_demo_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/demo/tamper-demo": {
+      "post": {
+        "summary": "Built In Tamper Demo",
+        "operationId": "built_in_tamper_demo_api_demo_tamper_demo_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/demo/tamper-check": {
       "post": {
         "summary": "Tamper",
@@ -996,12 +1093,39 @@
       "post": {
         "summary": "Research",
         "operationId": "research_api_research_compare_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ResearchConfig"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Config"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
               }
             }
           }
@@ -1097,6 +1221,21 @@
             "type": "string",
             "title": "Description",
             "default": ""
+          },
+          "investigator": {
+            "type": "string",
+            "title": "Investigator",
+            "default": ""
+          },
+          "severity": {
+            "type": "string",
+            "title": "Severity",
+            "default": "medium"
+          },
+          "scope": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Scope"
           }
         },
         "type": "object",
@@ -1104,6 +1243,79 @@
           "name"
         ],
         "title": "CaseIn"
+      },
+      "CasePatch": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "investigator": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Investigator"
+          },
+          "severity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Severity"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "cost_aware": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Aware"
+          }
+        },
+        "type": "object",
+        "title": "CasePatch"
       },
       "DemoIn": {
         "properties": {
@@ -1144,6 +1356,81 @@
         ],
         "title": "ReleaseIn"
       },
+      "ResearchConfig": {
+        "properties": {
+          "scenarios": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scenarios"
+          },
+          "dataset": {
+            "type": "string",
+            "title": "Dataset",
+            "default": "expanded"
+          },
+          "support_threshold": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.34,
+            "title": "Support Threshold",
+            "default": 0.8
+          },
+          "contradiction_risk_threshold": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Contradiction Risk Threshold",
+            "default": 0.2
+          },
+          "cost_aware": {
+            "type": "boolean",
+            "title": "Cost Aware",
+            "default": true
+          },
+          "costs": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Costs"
+          }
+        },
+        "type": "object",
+        "title": "ResearchConfig"
+      },
+      "ResponseChecklistIn": {
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Index"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "notes": {
+            "type": "string",
+            "title": "Notes",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "index",
+          "status"
+        ],
+        "title": "ResponseChecklistIn"
+      },
       "ResponseIn": {
         "properties": {
           "severity": {
@@ -1175,6 +1462,23 @@
             "type": "string",
             "title": "Notes",
             "default": ""
+          },
+          "disagreement_justification": {
+            "type": "string",
+            "title": "Disagreement Justification",
+            "default": ""
+          },
+          "contradiction_acknowledgment": {
+            "type": "string",
+            "title": "Contradiction Acknowledgment",
+            "default": ""
+          },
+          "supporting_evidence_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Supporting Evidence Ids"
           }
         },
         "type": "object",

@@ -1,0 +1,9 @@
+$kind: http-request
+description: ""
+url: "{{baseUrl}}/api/demo/tamper-demo"
+method: POST
+headers:
+  Accept: application/json
+settings: {}
+examples: ./.resources/Built In Tamper Demo.resources/examples
+order: 5000

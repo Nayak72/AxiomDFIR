@@ -1,0 +1,9 @@
+$kind: http-request
+description: ""
+url: "{{baseUrl}}/api/demo/invalidation-demo"
+method: POST
+headers:
+  Accept: application/json
+settings: {}
+examples: ./.resources/Disposable Invalidation Demo.resources/examples
+order: 4000

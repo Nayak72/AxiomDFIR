@@ -5,8 +5,21 @@ request:
   headers:
     Accept: application/json
   body:
-    type: text
-    content: ""
+    type: json
+    content: |-
+      {
+        "scenarios": [
+          "string",
+          "string"
+        ],
+        "dataset": "expanded",
+        "support_threshold": 0.8,
+        "contradiction_risk_threshold": 0.2,
+        "cost_aware": true,
+        "costs": {
+          "key_0": 7808.95761679858
+        }
+      }
 response:
   statusCode: 200
   statusText: OK

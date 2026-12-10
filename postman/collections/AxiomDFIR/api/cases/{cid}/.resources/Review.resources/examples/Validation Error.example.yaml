@@ -14,7 +14,13 @@ request:
     content: |-
       {
         "conclusion": "string",
-        "notes": ""
+        "notes": "",
+        "disagreement_justification": "",
+        "contradiction_acknowledgment": "",
+        "supporting_evidence_ids": [
+          "string",
+          "string"
+        ]
       }
 response:
   statusCode: 422

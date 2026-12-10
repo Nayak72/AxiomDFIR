@@ -48,14 +48,18 @@ def information_gain(p, outcomes):
     if gain < -1e-10: raise ValueError('Negative information gain')
     return max(0,gain),expected,possible
 
-def rank_sources(p, sources, cost_aware=True):
+def rank_sources(p, sources, cost_aware=True, support_threshold=None):
+    support_threshold=RULES['support_threshold'] if support_threshold is None else support_threshold
     results=[]
     for source, conf in sources.items():
         if source not in MODEL or not conf.get('available',True) or not conf.get('authorized',True) or conf.get('examined',False): continue
         cost=float(conf.get('cost',COSTS[source]))
         if not math.isfinite(cost) or cost<0: raise ValueError('Invalid cost')
         gain, expected, possible=information_gain(p,MODEL[source])
-        results.append({'source_type':source,'information_gain_bits':gain,'expected_posterior_entropy_bits':expected,'estimated_cost_minutes':cost,'priority_score':gain/(1+cost/10) if cost_aware else gain,'possible_outcomes':possible})
+        leader=max(range(len(p)),key=p.__getitem__)
+        tied=sum(math.isclose(x,max(p),abs_tol=1e-9) for x in p)>1
+        risk=None if tied else sum(x['probability'] for x in possible if max(x['posterior'],key=x['posterior'].get)!=HYPOTHESES[leader] or x['posterior'][HYPOTHESES[leader]]<support_threshold)
+        results.append({'potential_contradiction_risk':risk,'ranking_mode':'cost_aware' if cost_aware else 'information_gain','source_type':source,'information_gain_bits':gain,'expected_posterior_entropy_bits':expected,'estimated_cost_minutes':cost,'priority_score':gain/(1+cost/10) if cost_aware else gain,'possible_outcomes':possible})
     return sorted(results,key=lambda x:(-x['priority_score'],x['source_type']))
 
 validate_model()

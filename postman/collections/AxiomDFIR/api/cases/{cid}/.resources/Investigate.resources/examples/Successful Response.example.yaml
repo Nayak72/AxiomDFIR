@@ -1,7 +1,7 @@
 $kind: http-example
 request:
-  url: "{{baseUrl}}/api/cases/:cid/investigation"
-  method: GET
+  url: "{{baseUrl}}/api/cases/:cid/investigate"
+  method: POST
   headers:
     Accept: application/json
   pathVariables:

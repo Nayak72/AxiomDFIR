@@ -1,9 +1,12 @@
 $kind: http-request
 description: ""
-url: "{{baseUrl}}/api/cases/:cid/report"
+url: "{{baseUrl}}/api/cases/:cid/report?report_type=detailed&preview=false"
 method: GET
 headers:
   Accept: application/json
+queryParams:
+  report_type: detailed
+  preview: "false"
 pathVariables:
   - key: cid
     value: string

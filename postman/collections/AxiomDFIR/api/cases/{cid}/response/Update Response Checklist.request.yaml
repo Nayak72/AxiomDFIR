@@ -1,0 +1,23 @@
+$kind: http-request
+description: ""
+url: "{{baseUrl}}/api/cases/:cid/response"
+method: PATCH
+headers:
+  Content-Type: application/json
+  Accept: application/json
+pathVariables:
+  - key: cid
+    value: string
+    disabled: false
+    description: "(Required) "
+body:
+  type: json
+  content: |-
+    {
+      "index": 5430,
+      "status": "string",
+      "notes": ""
+    }
+settings: {}
+examples: ./.resources/Update Response Checklist.resources/examples
+order: 2000

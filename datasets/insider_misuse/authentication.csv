@@ -2,3 +2,4 @@ event_id,timestamp,username,hostname,source_ip,status,source_known
 A0,2026-11-29T09:00:00Z,employee01,PC01,192.0.2.10,success,true
 A1,2026-11-29T09:01:00Z,employee01,PC01,192.0.2.10,success,true
 A2,2026-11-29T09:02:00Z,employee01,PC01,192.0.2.10,success,true
+A3,2026-11-29T09:03:00Z,employee01,PC01,192.0.2.10,success,true

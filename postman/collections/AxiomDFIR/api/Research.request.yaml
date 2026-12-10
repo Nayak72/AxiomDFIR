@@ -1,9 +1,26 @@
 $kind: http-request
-description: ""
+description: Compare strategies on the controlled contradictory fixture.
 url: "{{baseUrl}}/api/research/compare"
 method: POST
 headers:
+  Content-Type: application/json
   Accept: application/json
-settings: {}
-examples: ./.resources/Research.resources/examples
+body:
+  type: json
+  content: |-
+    {"scenarios":["contradictory_evidence"],"dataset":"expanded","support_threshold":0.8,"contradiction_risk_threshold":0.2,"cost_aware":true,"costs":{"authentication":3,"file_activity":5,"network":4}}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Four strategies report actual contradictory-case outcomes", function () {
+        pm.response.to.have.status(200);
+        const result = pm.response.json();
+        pm.expect(result.results).to.have.lengthOf(4);
+        const v1 = result.results.find(row => row.strategy === "adaptive");
+        const v2 = result.results.find(row => row.strategy === "adaptive_v2");
+        pm.expect(v1.contradictory_evidence_uncollected).to.eql(true);
+        pm.expect(v2.collection_order).to.include("file_activity");
+        pm.expect(v2.outcome).to.eql("inconclusive");
+      });
 order: 5000

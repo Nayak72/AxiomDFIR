@@ -1,4 +1,4 @@
-import hashlib, io, json, os, shutil, uuid
+import hashlib, io, json, os, shutil, uuid, math, ipaddress
 from datetime import datetime, timezone
 from pathlib import Path
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
@@ -8,7 +8,9 @@ from pydantic import BaseModel, Field
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 from database import ROOT,connect,init
-from parsing import parse,observations
+from parsing import parse,observations,event_fingerprint
+from reporting import make_report
+from findings import extract_findings
 from model import HYPOTHESES,MODEL,COSTS,RULES,evaluate_hypotheses,entropy,rank_sources
 
 init(); app=FastAPI(title='AxiomDFIR',version='1.0')
@@ -21,7 +23,7 @@ def fail(message,status=400): raise HTTPException(status_code=status,detail={'co
 def getcase(case_id):
  with connect() as c: row=c.execute('SELECT * FROM cases WHERE id=?',(case_id,)).fetchone()
  if not row: fail('Case not found',404)
- d=dict(row); d['sources']=json.loads(d['sources']); d['review']=json.loads(d['review']) if d['review'] else None; d['response']=json.loads(d['response']) if d['response'] else None; return d
+ d=dict(row); d['case_metadata']=json.loads(d.get('case_metadata') or '{}'); d['sources']=json.loads(d['sources']); d['review']=json.loads(d['review']) if d['review'] else None; d['response']=json.loads(d['response']) if d['response'] else None; return d
 def getev(eid):
  with connect() as c: row=c.execute('SELECT * FROM evidence WHERE id=?',(eid,)).fetchone()
  if not row: fail('Evidence not found',404)
@@ -31,17 +33,27 @@ def public(e):
 def path(e): return ROOT/'evidence'/e['case_id']/e['id']/e['stored_filename']
 def custody(c,eid,action,details='',actor='system'):
  c.execute('INSERT INTO custody_history VALUES(?,?,?,?,?,?)',(uid(),eid,action,actor,now(),details))
-def verify(eid):
+def mark_stale(c,case_id,reason):
+ row=c.execute('SELECT review,response FROM cases WHERE id=?',(case_id,)).fetchone()
+ if not row: return
+ values=[]
+ for field in ('review','response'):
+  obj=json.loads(row[field]) if row[field] else None
+  if obj: obj.update({'fresh':False,'stale_reason':reason})
+  values.append(json.dumps(obj) if obj else None)
+ c.execute('UPDATE cases SET review=?,response=? WHERE id=?',(*values,case_id))
+def verify(eid, record=True):
  e=getev(eid); p=path(e); h=hashlib.sha256()
  try:
   with p.open('rb') as f:
    for chunk in iter(lambda:f.read(65536),b''): h.update(chunk)
   status='VERIFIED' if h.hexdigest()==e['sha256'] else 'HASH_MISMATCH'
  except FileNotFoundError: status='MISSING'
+ except OSError: status='READ_ERROR'
  with connect() as c:
-  c.execute('UPDATE evidence SET integrity_status=? WHERE id=?',(status,eid))
-  custody(c,eid,'INTEGRITY_VERIFIED' if status=='VERIFIED' else 'INTEGRITY_FAILED',status)
-  if status!=e['integrity_status']: c.execute('UPDATE cases SET review=NULL,response=NULL WHERE id=?',(e['case_id'],))
+  c.execute('UPDATE evidence SET integrity_status=?,current_sha256=?,verified_at=? WHERE id=?',(status,h.hexdigest() if status in ('VERIFIED','HASH_MISMATCH') else None,now(),eid))
+  if record or status!=e['integrity_status']: custody(c,eid,'INTEGRITY_VERIFIED' if status=='VERIFIED' else 'INTEGRITY_FAILED',status)
+  if status!=e['integrity_status']: mark_stale(c,e['case_id'],'Evidence integrity changed')
  return status
 
 def upload(case_id,source,filename,data,meta):
@@ -57,10 +69,10 @@ def upload(case_id,source,filename,data,meta):
  try:
   target.write_bytes(data)
   with connect() as c:
-   c.execute('INSERT INTO evidence VALUES(?,?,?,?,?,?,?,?,?,?)',(eid,case_id,Path(filename).name,stored,source,json.dumps(meta),digest,'VERIFIED',now(),len(data)))
+   c.execute('INSERT INTO evidence(id,case_id,original_filename,stored_filename,source_type,metadata,sha256,integrity_status,uploaded_at,file_size,current_sha256,verified_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',(eid,case_id,Path(filename).name,stored,source,json.dumps(meta),digest,'VERIFIED',now(),len(data),digest,now()))
    custody(c,eid,'EVIDENCE_REGISTERED',actor=meta.get('collector','unknown')); custody(c,eid,'HASH_CALCULATED',digest); custody(c,eid,'ANALYSIS_STARTED')
    for row in rows: c.execute('INSERT INTO events VALUES(?,?,?,?,?,?,?)',(uid(),case_id,eid,source,row['timestamp_utc'],row['raw_reference'],json.dumps(row['details'])))
-   custody(c,eid,'ANALYSIS_COMPLETED',f'{len(rows)} records'); c.execute('UPDATE cases SET review=NULL,response=NULL WHERE id=?',(case_id,))
+   custody(c,eid,'ANALYSIS_COMPLETED',f'{len(rows)} records'); mark_stale(c,case_id,'New evidence registered')
  except Exception:
   shutil.rmtree(folder,ignore_errors=True); raise
  return public(getev(eid))
@@ -68,52 +80,115 @@ def events(case_id,valid_only=True):
  getcase(case_id)
  with connect() as c:
   rows=c.execute('SELECT events.*, evidence.integrity_status FROM events JOIN evidence ON evidence.id=events.evidence_id WHERE events.case_id=? ORDER BY timestamp_utc,id',(case_id,)).fetchall()
- result=[]; seen=set()
+ result=[]; seen={}
  for r in rows:
   e=dict(r); e['details']=json.loads(e['details']); e['valid']=e['integrity_status']=='VERIFIED'
   if valid_only and not e['valid']: continue
-  key=(e['source_type'],json.dumps(e['details'],sort_keys=True))
-  if key in seen: continue
-  seen.add(key); result.append(e)
+  key=event_fingerprint(e['source_type'],e['details'],e['timestamp_utc'])+(e['valid'],)
+  ref={'evidence_id':e['evidence_id'],'event_id':e['id'],'raw_reference':e['raw_reference'],'valid':e['valid']}
+  if key in seen:
+   existing=seen[key]; existing['source_references'].append(ref)
+   for field in ('source_known','expected_transfer','expected_destination','expected_activity','sensitive','access_type','authorization_reference','job_status'):
+    old=str(existing['details'].get(field,'')).strip().lower(); new=str(e['details'].get(field,'')).strip().lower()
+    if old and new and old!=new: existing.setdefault('conflicting_fields',[]).append(field)
+    elif not old and new: existing['details'][field]=e['details'][field]
+   continue
+  e['source_references']=[ref]; seen[key]=e; result.append(e)
+ # Different event IDs with the same category, time and core fields may be
+ # re-exports or distinct events. Preserve both and abstain from certainty.
+ candidates={}
+ for key,event in seen.items(): candidates.setdefault(key[:2]+key[3:],[]).append(event)
+ for group in candidates.values():
+  if len(group)>1:
+   for item in group: item['possible_duplicate_event_ids']=[other['id'] for other in group if other is not item]
  return result
-def assess(case_id,save=True):
+def scoped_events(items, scope):
+ result=[]
+ for e in items:
+  d=e['details']; relevant=True; matched=False
+  for field,key in (('target_hostname','hostname'),('account','username'),('destination_ip','destination_ip')):
+   wanted=scope.get(field)
+   if wanted and d.get(key):
+    if str(d[key]).casefold()!=str(wanted).casefold(): relevant=False
+    else: matched=True
+  t=e['timestamp_utc']
+  if scope.get('start_time') and t<scope['start_time']: relevant=False
+  if scope.get('end_time') and t>scope['end_time']: relevant=False
+  has_entities=any(scope.get(f) for f in ('target_hostname','account','destination_ip'))
+  if relevant and (not has_entities or matched): result.append(e)
+ return result
+
+def assess(case_id,save=True,check_integrity=False):
  case=getcase(case_id)
  with connect() as c: ev=[dict(x) for x in c.execute('SELECT * FROM evidence WHERE case_id=?',(case_id,)).fetchall()]
- for e in ev: verify(e['id'])
- case=getcase(case_id); es=events(case_id); obs=observations(es); p=evaluate_hypotheses(obs)
+ if check_integrity:
+  for e in ev: verify(e['id'],record=False)
+ case=getcase(case_id); all_events=events(case_id); es=scoped_events(all_events,case['case_metadata'].get('scope',{})); obs=observations(es); p=evaluate_hypotheses(obs)
  sources=case['sources']
  for source in sources: sources[source]['examined']=any(e['source_type']==source and e['integrity_status']=='VERIFIED' for e in [getev(x['id']) for x in ev])
- ranks=rank_sources(p,sources,case.get('cost_aware',True)); lead=HYPOTHESES[p.index(max(p))]
+ ranks=rank_sources(p,sources,case['case_metadata'].get('cost_aware',True)); informative=sum(x!='unknown' for x in obs.values()); tied=[HYPOTHESES[i] for i,v in enumerate(p) if math.isclose(v,max(p),abs_tol=1e-9)]; lead=tied[0] if informative and len(tied)==1 else None
  invalid=any(getev(e['id'])['integrity_status']!='VERIFIED' for e in ev)
  matrix=[]
  for source,outcome in obs.items():
   if outcome not in MODEL[source]: continue
-  likelihood=MODEL[source][outcome]; favored=HYPOTHESES[likelihood.index(max(likelihood))]
-  matrix.append({'source':source,'outcome':outcome,'likelihoods':dict(zip(HYPOTHESES,likelihood)),'favored_hypothesis':favored,'contradiction':max(likelihood)>RULES['contradiction_likelihood_ratio']*likelihood[HYPOTHESES.index(lead)]})
+  likelihood=MODEL[source][outcome]; favored=[HYPOTHESES[i] for i,v in enumerate(likelihood) if math.isclose(v,max(likelihood),abs_tol=1e-9)]
+  matrix.append({'source':source,'outcome':outcome,'likelihoods':dict(zip(HYPOTHESES,likelihood)),'favored_hypothesis':favored[0] if len(favored)==1 else None,'favored_hypotheses':favored,'contradiction':bool(lead and max(likelihood)>RULES['contradiction_likelihood_ratio']*likelihood[HYPOTHESES.index(lead)])})
  informative=sum(x!='unknown' for x in obs.values()); contradiction=any(m['contradiction'] for m in matrix)
- status='READY_FOR_REVIEW' if max(p)>=RULES['support_threshold'] and informative>=2 and not invalid and not contradiction else ('ADDITIONAL_EVIDENCE_REQUIRED' if ranks else 'INCONCLUSIVE') if ev else 'NOT_STARTED'
- result={'observations':obs,'posterior':dict(zip(HYPOTHESES,p)),'entropy_bits':entropy(p),'leading_hypothesis':lead,'status':status,'recommendations':ranks,'matrix':matrix,'integrity_warning':invalid,'limitations':['Illustrative, uncalibrated likelihoods; support is not a probability of guilt.','Conditional independence is assumed; backup corroboration can reuse network evidence.','A matching hash does not establish truth or lawful acquisition.']}
+ needs_corroboration=obs.get('network')=='unexpected_network_transfer' and any(x['source_type']=='file_activity' for x in ranks)
+ risk_checkpoint=any((x['potential_contradiction_risk'] or 0)>=RULES['contradiction_risk_threshold'] for x in ranks)
+ sufficient=max(p)>=RULES['support_threshold'] and informative>=2 and not invalid and not contradiction
+ status='PENDING_CORROBORATION' if sufficient and (needs_corroboration or risk_checkpoint) else 'READY_FOR_REVIEW' if sufficient else ('ADDITIONAL_EVIDENCE_REQUIRED' if ranks else 'INCONCLUSIVE') if ev else 'NOT_STARTED'
+ findings=extract_findings(es)
+ result={'observations':obs,'checkpoint':{'potential_contradiction_risk':max(((r['potential_contradiction_risk'] or 0) for r in ranks),default=0) if lead else None,'file_corroboration_pending':needs_corroboration,'risk_threshold':RULES['contradiction_risk_threshold']},'findings':findings,'leading_hypotheses':tied if informative else [],'out_of_scope_count':len(all_events)-len(es),'posterior':dict(zip(HYPOTHESES,p)),'entropy_bits':entropy(p),'leading_hypothesis':lead,'status':status,'recommendations':ranks,'matrix':matrix,'integrity_warning':invalid,'limitations':['Illustrative, uncalibrated likelihoods; support is not a probability of guilt.','Conditional independence is assumed; backup corroboration can reuse network evidence.','A matching hash does not establish truth or lawful acquisition.']}
  sig=hashlib.sha256(json.dumps(result,sort_keys=True).encode()).hexdigest()
  if save:
   with connect() as c:
    last=c.execute('SELECT signature FROM investigation_results WHERE case_id=? ORDER BY rowid DESC LIMIT 1',(case_id,)).fetchone()
    if not last or last['signature']!=sig: c.execute('INSERT INTO investigation_results VALUES(?,?,?,?,?)',(uid(),case_id,sig,now(),json.dumps(result)))
  return result
+def validate_scope(scope):
+ if not isinstance(scope,dict): fail('Scope must be an object')
+ allowed={'target_hostname','account','destination_ip','start_time','end_time'}
+ if any(k not in allowed for k in scope): fail('Unsupported scope field')
+ result={}
+ for key,value in scope.items():
+  if value is None or value=='': continue
+  if not isinstance(value,str): fail(f'{key} must be text')
+  value=value.strip()
+  if key=='destination_ip':
+   try: value=str(ipaddress.ip_address(value))
+   except ValueError: fail('Destination IP must be a valid IP address')
+  if key in ('start_time','end_time'):
+   try:
+    dt=datetime.fromisoformat(value.replace('Z','+00:00'))
+    if dt.tzinfo is None: raise ValueError()
+    value=dt.astimezone(timezone.utc).isoformat()
+   except ValueError: fail(f'{key} must be an ISO 8601 timestamp with timezone')
+  result[key]=value
+ if result.get('start_time') and result.get('end_time') and result['start_time']>result['end_time']: fail('Scope start time must precede end time')
+ return result
 class CaseIn(BaseModel):
- name:str=Field(min_length=1,max_length=200); description:str=''
+ name:str=Field(min_length=1,max_length=200); description:str=''; investigator:str=''; severity:str='medium'; scope:dict=Field(default_factory=dict)
+class CasePatch(BaseModel):
+ name:str|None=None; description:str|None=None; investigator:str|None=None; severity:str|None=None; scope:dict|None=None; cost_aware:bool|None=None
 class DemoIn(BaseModel): scenario_id:str
 class ReleaseIn(BaseModel): source_type:str
-class ReviewIn(BaseModel): conclusion:str; notes:str=''
+class ReviewIn(BaseModel):
+ conclusion:str; notes:str=''; disagreement_justification:str=''; contradiction_acknowledgment:str=''; supporting_evidence_ids:list[str]=Field(default_factory=list)
+class ResponseChecklistIn(BaseModel):
+ index:int=Field(ge=0); status:str; notes:str=''
 class ResponseIn(BaseModel): severity:str='medium'; ongoing_harm:bool=False; volatile_evidence_available:bool=False
 
-def newcase(name,description='',scenario=None,sources=None):
+def newcase(name,description='',scenario=None,sources=None,metadata=None):
  cid=uid(); sources=sources or {s:{'available':True,'authorized':True,'cost':cost} for s,cost in COSTS.items()}
- with connect() as c: c.execute('INSERT INTO cases VALUES(?,?,?,?,?,?,NULL,NULL)',(cid,name,description,now(),scenario,json.dumps(sources)))
+ with connect() as c: c.execute('INSERT INTO cases(id,name,description,created_at,scenario,sources,review,response,case_metadata) VALUES(?,?,?,?,?,?,NULL,NULL,?)',(cid,name,description,now(),scenario,json.dumps(sources),json.dumps(metadata or {})))
  return getcase(cid)
 @app.get('/api/health')
 def health(): return {'status':'ok','database':'available','model_version':'1.0.0'}
 @app.post('/api/cases',status_code=201)
-def create_case(body:CaseIn): return newcase(body.name,body.description)
+def create_case(body:CaseIn):
+ if body.severity not in ('low','medium','high'): fail('Invalid severity')
+ return newcase(body.name,body.description,metadata={'investigator':body.investigator,'severity':body.severity,'scope':validate_scope(body.scope)})
 @app.get('/api/cases')
 def list_cases():
  with connect() as c: ids=[x['id'] for x in c.execute('SELECT id FROM cases ORDER BY created_at DESC')]
@@ -121,9 +196,15 @@ def list_cases():
 @app.get('/api/cases/{cid}')
 def case(cid:str): return getcase(cid)
 @app.patch('/api/cases/{cid}')
-def update_case(cid:str,body:CaseIn):
- getcase(cid)
- with connect() as c: c.execute('UPDATE cases SET name=?,description=? WHERE id=?',(body.name,body.description,cid))
+def update_case(cid:str,body:CasePatch):
+ case=getcase(cid); changes=body.model_dump(exclude_unset=True); meta=case['case_metadata']
+ if changes.get('severity') is not None and changes['severity'] not in ('low','medium','high'): fail('Invalid severity')
+ if changes.get('scope') is not None: changes['scope']=validate_scope(changes['scope'])
+ for field in ('investigator','severity','scope','cost_aware'):
+  if field in changes and changes[field] is not None: meta[field]=changes[field]
+ with connect() as c:
+  c.execute('UPDATE cases SET name=?,description=?,case_metadata=? WHERE id=?',(changes.get('name') or case['name'],changes.get('description') if changes.get('description') is not None else case['description'],json.dumps(meta),cid))
+  if 'scope' in changes or 'cost_aware' in changes: mark_stale(c,cid,'Case scope or ranking settings changed')
  return getcase(cid)
 @app.get('/api/cases/{cid}/summary')
 def summary(cid:str):
@@ -143,7 +224,9 @@ async def add_evidence(cid:str,file:UploadFile=File(...),source_type:str=Form(..
   if not stamp.tzinfo: raise ValueError()
  except ValueError: fail('Acquisition timestamp requires a timezone')
  data=await file.read(MAX+1)
- return upload(cid,source_type,file.filename or '',data,{'source_description':source_description,'collector':collector,'acquisition_method':acquisition_method,'acquired_at':acquired_at,'authorized':authorized,'synthetic':synthetic,'provenance_notes':provenance_notes})
+ result=upload(cid,source_type,file.filename or '',data,{'source_description':source_description,'collector':collector,'acquisition_method':acquisition_method,'acquired_at':acquired_at,'authorized':authorized,'synthetic':synthetic,'provenance_notes':provenance_notes})
+ assess(cid)
+ return result
 @app.get('/api/evidence/{eid}')
 def evidence(eid:str): return public(getev(eid))
 @app.post('/api/evidence/{eid}/verify')
@@ -155,23 +238,34 @@ def history_custody(eid:str):
  with connect() as c: return [dict(r) for r in c.execute('SELECT * FROM custody_history WHERE evidence_id=? ORDER BY rowid',(eid,))]
 @app.get('/api/evidence/{eid}/events')
 def evidence_events(eid:str):
- e=getev(eid); verify(eid); return [x for x in events(e['case_id'],False) if x['evidence_id']==eid]
+ e=getev(eid); return [x for x in events(e['case_id'],False) if any(ref['evidence_id']==eid for ref in x['source_references'])]
 @app.get('/api/cases/{cid}/timeline')
 def timeline(cid:str):
- assess(cid); return events(cid,False)
+ assess(cid); rows=events(cid,False); scope=getcase(cid)['case_metadata'].get('scope',{})
+ for row in rows: row['in_scope']=bool(scoped_events([row],scope))
+ return rows
 @app.get('/api/cases/{cid}/graph')
 def graph(cid:str):
- assess(cid); es=events(cid); nodes={}; edges=[]
+ assess(cid); es=events(cid); inventory={e['id']:e for e in list_evidence(cid)}; nodes={}; edges=[]
+ fields=('hostname','username','source_ip','destination_ip','session_id','file_name','job_id')
  for e in es:
-  eid=e['id']; nodes[eid]={'id':eid,'label':e['details'].get('event_id',eid),'kind':'event'}
-  for key in ('hostname','username','source_ip','destination_ip'):
+  eid=e['id']; nodes[eid]={'id':eid,'label':e['details'].get('event_id',eid),'kind':'event','source_type':e['source_type'],'timestamp_utc':e['timestamp_utc']}
+  for key in fields:
    val=e['details'].get(key)
    if val:
-    target=f'{key}:{val}'; nodes[target]={'id':target,'label':val,'kind':key}; edges.append({'id':f'{eid}:{target}','source':eid,'target':target,'label':'recorded '+key})
- return {'nodes':list(nodes.values()),'edges':edges,'note':'Shared attributes are associations, not proof of causation.'}
+    # A session or job ID is scoped to its recorded host to avoid implying cross-host identity.
+    context=e['details'].get('hostname','') if key in ('session_id','job_id','file_name') else ''
+    target=f'{key}:{context}:{val}'; nodes[target]={'id':target,'label':val,'kind':key,'hostname':context or None}; edges.append({'id':f'{eid}:{target}','source':eid,'target':target,'label':'recorded '+key})
+  for ref in e['source_references']:
+   item=inventory.get(ref['evidence_id'])
+   if item and item['integrity_status']=='VERIFIED':
+    target='evidence:'+item['id']; nodes[target]={'id':target,'label':item['original_filename'],'kind':'evidence','evidence_id':item['id']}
+    edges.append({'id':f'{eid}:{target}','source':eid,'target':target,'label':'source evidence'})
+ return {'nodes':list(nodes.values()),'edges':edges,'note':'Recorded associations are not proof of causation.'}
 @app.post('/api/cases/{cid}/investigate')
+def investigate(cid:str): return assess(cid,check_integrity=True)
 @app.get('/api/cases/{cid}/investigation')
-def investigate(cid:str): return assess(cid)
+def current_investigation(cid:str): return assess(cid,save=False)
 @app.get('/api/cases/{cid}/history')
 def investigation_history(cid:str):
  getcase(cid)
@@ -184,51 +278,77 @@ def source_settings(cid:str,body:dict):
   for field in ('available','authorized','cost'):
    if field in value: sources[key][field]=value[field]
   if not isinstance(sources[key].get('available'),bool) or not isinstance(sources[key].get('authorized'),bool) or not isinstance(sources[key].get('cost'),(float,int)) or not 0<=sources[key]['cost']<=10000: fail('Invalid source configuration')
- with connect() as c: c.execute('UPDATE cases SET sources=?,review=NULL,response=NULL WHERE id=?',(json.dumps(sources),cid))
+ with connect() as c: c.execute('UPDATE cases SET sources=? WHERE id=?',(json.dumps(sources),cid)); mark_stale(c,cid,'Source settings changed')
  return assess(cid)
 @app.post('/api/cases/{cid}/review')
 def review(cid:str,body:ReviewIn):
- result=assess(cid)
- with connect() as c: c.execute('UPDATE cases SET review=? WHERE id=?',(json.dumps({'conclusion':body.conclusion,'notes':body.notes,'timestamp':now(),'assessment':result}),cid))
+ result=assess(cid,check_integrity=True); case=getcase(cid)
+ if body.conclusion not in (*HYPOTHESES,'inconclusive'): fail('Unsupported conclusion')
+ if not body.notes.strip(): fail('Review notes are required')
+ valid_ids={e['id'] for e in list_evidence(cid) if e['integrity_status']=='VERIFIED'}
+ if not set(body.supporting_evidence_ids)<=valid_ids: fail('Supporting evidence must belong to this case and pass integrity verification')
+ disagree=body.conclusion!='inconclusive' and body.conclusion!=result['leading_hypothesis']
+ if disagree and not body.disagreement_justification.strip(): fail('Explain any disagreement with the model')
+ if body.conclusion!='inconclusive':
+  if result['status']!='READY_FOR_REVIEW': fail('A supported conclusion requires sufficient reviewed evidence; record an inconclusive review instead')
+  if not body.supporting_evidence_ids: fail('A supported conclusion requires a verified evidence reference')
+  relevant_ids={eid for finding in result['findings'] for eid in finding['evidence_ids']}
+  if not set(body.supporting_evidence_ids)<=relevant_ids: fail('Supporting evidence must be relevant to the current case scope')
+ if body.contradiction_acknowledgment and not any(x['contradiction'] for x in result['matrix']): fail('No current contradiction exists to acknowledge')
+ record={'conclusion':body.conclusion,'notes':body.notes,'disagreement_justification':body.disagreement_justification,'contradiction_acknowledgment':body.contradiction_acknowledgment,'supporting_evidence_ids':body.supporting_evidence_ids,'timestamp':now(),'assessment':result,'fresh':True}
+ meta=case['case_metadata']; history=meta.get('review_history',[])
+ if case['review']: history.append(case['review'])
+ meta['review_history']=history
+ with connect() as c: c.execute('UPDATE cases SET review=?,case_metadata=? WHERE id=?',(json.dumps(record),json.dumps(meta),cid))
  return getcase(cid)['review']
 @app.post('/api/cases/{cid}/response')
 def response(cid:str,body:ResponseIn):
  if body.severity not in ('low','medium','high'): fail('Invalid severity')
- result=assess(cid)
+ result=assess(cid,check_integrity=True)
  priority='Urgent containment' if body.ongoing_harm else 'Expedited response review' if body.severity=='high' else 'Evidence preservation' if body.volatile_evidence_available else 'Further investigation'
  guidance={'account_compromise':'Preserve authentication and session records; review sessions and consider authorized account protection.', 'insider_misuse':'Preserve file activity; escalate to the authorized team and avoid unsupported accusations.', 'authorized_backup':'Verify the backup authorization, execution records, destination and scope.'}
- plan={'priority':priority,'actions':['Stop ongoing harm through authorized containment; preserve accessible evidence in parallel.' if body.ongoing_harm else 'Preserve available evidence and review authorized response options.', 'Review missing and contradictory evidence; avoid unsupported accusations.',guidance[result['leading_hypothesis']]], 'warnings':['Evidence integrity issue requires review.'] if result['integrity_warning'] else [],'advisory_only':True,'inputs':body.model_dump()}
+ specific=guidance.get(result['leading_hypothesis']) if result['status']=='READY_FOR_REVIEW' else None
+ evidence_ids=sorted({eid for f in result['findings'] for eid in f['evidence_ids']})
+ details=[
+  {'category':'Immediate priority','action':'Stop ongoing harm through authorized containment; preserve accessible evidence in parallel.' if body.ongoing_harm else 'Review urgency and authorize any necessary containment.','reason':'Ongoing harm takes precedence over evidence collection.' if body.ongoing_harm else 'The investigator must decide whether containment is necessary.','evidence_impact':'Disruptive actions can alter volatile evidence.'},
+  {'category':'Evidence preservation','action':'Preserve available records and document handling.','reason':'Evidence must remain available for later review.','evidence_impact':'Use authorized methods and preserve originals.'},
+  {'category':'Containment','action':'Plan proportionate, authorized containment appropriate to the observed risk.','reason':'Limit harm while accounting for possible evidence loss.','evidence_impact':'Containment may terminate sessions or alter volatile state.'},
+  {'category':'Further investigation','action':specific or 'Review missing and contradictory evidence; avoid unsupported attribution.','reason':'Current findings require human evaluation.','evidence_impact':'Collect only authorized and relevant evidence.'},
+  {'category':'Eradication guidance','action':'After authorized analysis, review the cause and consider appropriate remediation.','reason':'Prevent recurrence after evidence and risk are assessed.','evidence_impact':'Changes may alter artifacts; document them before proceeding.'},
+  {'category':'Recovery verification','action':'Verify recovery with the authorized team and document the outcome.','reason':'Confirm that normal operation can safely resume.','evidence_impact':'Retain relevant records for follow-up.'}]
+ for item in details: item.update({'related_evidence_ids':evidence_ids,'human_review_required':True})
+ plan={'priority':priority,'actions':[x['action'] for x in details],'action_details':details,'warnings':['Evidence integrity issue requires review.'] if result['integrity_warning'] else [],'advisory_only':True,'fresh':True,'inputs':body.model_dump()}
+ with connect() as c: c.execute('UPDATE cases SET response=? WHERE id=?',(json.dumps(plan),cid))
+ return plan
+@app.patch('/api/cases/{cid}/response')
+def update_response_checklist(cid:str,body:ResponseChecklistIn):
+ case=getcase(cid); plan=case['response']
+ if not plan: fail('Generate a response plan first')
+ if body.status not in ('pending','reviewed','recommended','recorded_completed'): fail('Invalid checklist status')
+ if body.index>=len(plan.get('actions',[])): fail('Invalid action index')
+ checklist=plan.setdefault('checklist',{})
+ checklist[str(body.index)]={'status':body.status,'notes':body.notes,'updated_at':now()}
  with connect() as c: c.execute('UPDATE cases SET response=? WHERE id=?',(json.dumps(plan),cid))
  return plan
 @app.get('/api/cases/{cid}/response')
 def get_response(cid:str): return getcase(cid)['response']
 @app.get('/api/cases/{cid}/report')
-def report(cid:str):
- result=assess(cid); case=getcase(cid); evidence=list_evidence(cid); buf=io.BytesIO(); pdf=canvas.Canvas(buf,pagesize=A4); y=800
- def line(s):
-  nonlocal y
-  for start in range(0,max(1,len(str(s))),105):
-   if y<50: pdf.showPage(); y=800
-   pdf.drawString(45,y,str(s)[start:start+105]); y-=15
- pdf.setTitle('AxiomDFIR Forensic Investigation Report'); line('AxiomDFIR — Forensic Investigation Report'); line('Case: '+case['name']); line('Generated: '+now()); line('Status: '+('Reviewed' if case['review'] else 'Draft')); line('Investigation: '+result['status']); line('Model support: '+str(result['posterior'])); line('Observations: '+str(result['observations']))
- for e in evidence: line(f"Evidence: {e['original_filename']} | {e['integrity_status']} | SHA-256: {e['sha256']}")
- line('Reasoning matrix: '+str(result['matrix'])); line('Recommendations: '+str(result['recommendations'])); line('Review: '+str(case['review'])); line('Response: '+str(case['response'])); line('Timeline:')
- for event in events(cid,False): line(f"{event['timestamp_utc']} | {event['source_type']} | {event['raw_reference']} | valid={event['valid']} | {event['details']}")
- line('Custody history:')
+def report(cid:str, report_type:str='detailed', preview:bool=False):
+ if report_type not in ('summary','detailed'): fail('Report type must be summary or detailed')
+ result=assess(cid,check_integrity=True); case=getcase(cid); evidence=list_evidence(cid); timeline=events(cid,False); history=investigation_history(cid)
  with connect() as c:
-  for evidence_item in evidence:
-   for entry in c.execute('SELECT action,performed_by,timestamp,details FROM custody_history WHERE evidence_id=? ORDER BY rowid',(evidence_item['id'],)):
-    line(f"{evidence_item['id']} | {entry['timestamp']} | {entry['action']} | {entry['performed_by']} | {entry['details']}")
- for note in result['limitations']: line('Limitation: '+note)
- pdf.save(); buf.seek(0)
- with connect() as c:
-  for e in evidence: custody(c,e['id'],'REPORT_EXPORTED')
- return StreamingResponse(buf,media_type='application/pdf',headers={'Content-Disposition':'attachment; filename="axiomdfir-report.pdf"'})
+  custody_rows=[dict(r) for r in c.execute('SELECT custody_history.* FROM custody_history JOIN evidence ON evidence.id=custody_history.evidence_id WHERE evidence.case_id=? ORDER BY custody_history.rowid',(cid,))]
+ buf=make_report(case,result,evidence,timeline,history,custody_rows,now(),report_type=='detailed')
+ if not preview:
+  with connect() as c:
+   for e in evidence: custody(c,e['id'],'REPORT_EXPORTED')
+ disposition='inline' if preview else 'attachment'
+ return StreamingResponse(buf,media_type='application/pdf',headers={'Content-Disposition':f'{disposition}; filename="axiomdfir-{report_type}.pdf"'})
 
-def manifests():
- return [json.loads(p.read_text()) for p in sorted(DATA.glob('*/manifest.json'))]
-def fixture(scenario,source):
- folder=DATA/scenario
+def manifests(root=DATA):
+ return [json.loads(p.read_text()) for p in sorted(root.glob('*/manifest.json'))]
+def fixture(scenario,source,root=DATA):
+ folder=root/scenario
  for ext in ('csv','json'):
   p=folder/f'{source}.{ext}'
   if p.is_file(): return p
@@ -254,11 +374,29 @@ def release(cid:str,body:ReleaseIn): return demo_release(cid,body.source_type)
 def reset(cid:str):
  case=getcase(cid)
  if case['scenario'] not in {x['scenario_id'] for x in manifests()}: fail('Only a designated demo case can be reset')
+ manifest=next(x for x in manifests() if x['scenario_id']==case['scenario'])
+ sources={source:{'available':manifest['available_sources'][source],'authorized':True,'cost':COSTS[source]} for source in COSTS}
  with connect() as c:
-  c.execute('DELETE FROM investigation_results WHERE case_id=?',(cid,)); c.execute('DELETE FROM evidence WHERE case_id=?',(cid,)); c.execute('UPDATE cases SET review=NULL,response=NULL WHERE id=?',(cid,))
+  c.execute('DELETE FROM investigation_results WHERE case_id=?',(cid,)); c.execute('DELETE FROM evidence WHERE case_id=?',(cid,)); c.execute('UPDATE cases SET review=NULL,response=NULL,sources=?,case_metadata=? WHERE id=?',(json.dumps(sources),json.dumps({}),cid))
  folder=ROOT/'evidence'/cid
  if folder.exists(): shutil.rmtree(folder)
  demo_release(cid,'network'); return getcase(cid)
+@app.post('/api/demo/invalidation-demo')
+def disposable_invalidation_demo():
+ # This endpoint creates its own new synthetic case; it never accepts an existing evidence ID.
+ case=load_demo(DemoIn(scenario_id='account_compromise')); cid=case['id']
+ item=next(e for e in list_evidence(cid) if e['source_type']=='network')
+ before=assess(cid,check_integrity=True)
+ stored=path(getev(item['id']))
+ with stored.open('ab') as f: f.write(b'\n# controlled demo modification\n')
+ integrity=verify(item['id']); after=assess(cid)
+ return {'case_id':cid,'evidence_id':item['id'],'integrity_status':integrity,'before':before,'after':after,'timeline':events(cid,False),'custody':history_custody(item['id']),'message':'A newly created disposable synthetic case was modified; original fixture and other cases were not changed.'}
+@app.post('/api/demo/tamper-demo')
+def built_in_tamper_demo():
+ original=(DATA/'account_compromise'/'network.csv').read_bytes()
+ modified=original+b'\n# controlled modification\n'
+ original_hash=hashlib.sha256(original).hexdigest(); modified_hash=hashlib.sha256(modified).hexdigest()
+ return {'original_sha256':original_hash,'modified_sha256':modified_hash,'match':original_hash==modified_hash,'description':'Synthetic sample compared in memory; source fixture remains unchanged.'}
 @app.post('/api/demo/tamper-check')
 async def tamper(original:UploadFile=File(...),modified:UploadFile=File(...)):
  a=await original.read(MAX+1); b=await modified.read(MAX+1)
@@ -266,42 +404,66 @@ async def tamper(original:UploadFile=File(...),modified:UploadFile=File(...)):
  h1=hashlib.sha256(a).hexdigest(); h2=hashlib.sha256(b).hexdigest()
  return {'original_sha256':h1,'modified_sha256':h2,'match':h1==h2}
 
+class ResearchConfig(BaseModel):
+ scenarios:list[str]|None=None
+ dataset:str='expanded'
+ support_threshold:float=Field(default=0.8,ge=0.34,le=1)
+ contradiction_risk_threshold:float=Field(default=0.2,ge=0,le=1)
+ cost_aware:bool=True
+ costs:dict[str,float]=Field(default_factory=lambda:dict(COSTS))
+
 @app.post('/api/research/compare')
-def research():
+def research(config:ResearchConfig|None=None):
+ config=config or ResearchConfig()
+ if config.dataset not in ('expanded','original'): fail('Dataset must be expanded or original')
+ if set(config.costs)!=set(COSTS) or any(not math.isfinite(v) or v<0 or v>10000 for v in config.costs.values()): fail('Provide nonnegative modeled costs for all evidence categories')
+ root=DATA if config.dataset=='expanded' else DATA.parent/'datasets_original'
+ available_manifests=manifests(root); names={m['scenario_id'] for m in available_manifests}
+ if config.scenarios is not None and (not config.scenarios or len(set(config.scenarios))!=len(config.scenarios) or not set(config.scenarios)<=names): fail('Select at least one valid scenario, without duplicates')
+ selected=[m for m in available_manifests if config.scenarios is None or m['scenario_id'] in config.scenarios]
  truths={'account_compromise':'account_compromise','insider_misuse':'insider_misuse','authorized_backup':'authorized_backup','incomplete_evidence':None,'contradictory_evidence':'authorized_backup'}
  rows=[]
- for manifest in manifests():
+ for manifest in selected:
   scenario=manifest['scenario_id']; available=[s for s in COSTS if manifest['available_sources'][s]]
-  for strategy in ('exhaustive','static','adaptive'):
-   acquired=[]; ev=[]; p=[1/3]*3
+  for strategy in ('exhaustive','static','adaptive','adaptive_v2'):
+   acquired=[]; ev=[]; p=[1/3]*3; stop_reason='all available sources collected'
    while True:
     if not acquired: source='network'
     else:
-     obs=observations(ev); p=evaluate_hypotheses(obs)
-     lead_index=p.index(max(p))
+     obs=observations(ev); p=evaluate_hypotheses(obs); lead_index=p.index(max(p))
      contradiction=any(max(MODEL[s][o])>RULES['contradiction_likelihood_ratio']*MODEL[s][o][lead_index] for s,o in obs.items() if o in MODEL[s])
-     if strategy!='exhaustive' and max(p)>=RULES['support_threshold'] and sum(x!='unknown' for x in obs.values())>=2 and not contradiction: break
      remaining=[s for s in available if s not in acquired]
+     sufficient=max(p)>=config.support_threshold and sum(x!='unknown' for x in obs.values())>=2 and not contradiction
+     candidates={s:{'available':s in remaining,'authorized':True,'cost':config.costs[s]} for s in COSTS}
+     ranked=rank_sources(p,candidates,config.cost_aware,config.support_threshold)
+     v2_pending=any((r['potential_contradiction_risk'] or 0)>=config.contradiction_risk_threshold for r in ranked) or (obs.get('network')=='unexpected_network_transfer' and 'file_activity' in remaining)
      if not remaining: break
-     if strategy=='adaptive':
-      ranks=rank_sources(p,{s:{'available':s in remaining,'authorized':True,'cost':COSTS[s]} for s in COSTS})
-      source=ranks[0]['source_type']
+     if strategy!='exhaustive' and sufficient and not (strategy=='adaptive_v2' and v2_pending): stop_reason='automatic sufficiency'; break
+     if strategy in ('adaptive','adaptive_v2'): source=ranked[0]['source_type']
      else: source=next(s for s in ('file_activity','authentication','network') if s in remaining)
-    f=fixture(scenario,source); parsed=parse(f.read_bytes(),source,f.name)
+    f=fixture(scenario,source,root); parsed=parse(f.read_bytes(),source,f.name)
     ev += [{'source_type':source,'details':e['details']} for e in parsed]; acquired.append(source)
-   obs=observations(ev); p=evaluate_hypotheses(obs); lead=HYPOTHESES[p.index(max(p))]
+   obs=observations(ev); p=evaluate_hypotheses(obs); leaders=[HYPOTHESES[i] for i,v in enumerate(p) if math.isclose(v,max(p),abs_tol=1e-9)]; lead=leaders[0] if len(leaders)==1 else None
    contradiction=any(max(MODEL[s][o])>RULES['contradiction_likelihood_ratio']*MODEL[s][o][p.index(max(p))] for s,o in obs.items() if o in MODEL[s])
-   sufficient=max(p)>=RULES['support_threshold'] and sum(x!='unknown' for x in obs.values())>=2 and not contradiction
-   outcome='inconclusive' if not sufficient else 'correct' if lead==truths[scenario] else 'incorrect'
-   initial_net=[e for e in ev if e['source_type']=='network']
-   initial_entropy=entropy(evaluate_hypotheses(observations(initial_net)))
-   rows.append({'entropy_reduction':initial_entropy-entropy(p),'scenario':scenario,'strategy':strategy,'collection_order':acquired,'sources_examined':len(acquired),'estimated_cost':sum(COSTS[s] for s in acquired),'final_hypothesis':lead,'final_support':max(p),'final_entropy':entropy(p),'outcome':outcome,'contradictory_evidence_uncollected':scenario=='contradictory_evidence' and 'file_activity' not in acquired,'expected_abstention':truths[scenario] is None})
+   sufficient=max(p)>=config.support_threshold and sum(x!='unknown' for x in obs.values())>=2 and not contradiction
+   outcome='inconclusive' if not sufficient or not lead else 'correct' if lead==truths[scenario] else 'incorrect'
+   initial_entropy=entropy(evaluate_hypotheses(observations([e for e in ev if e['source_type']=='network'])))
+   # Evaluation-only audit of withheld sources, after the acquisition policy has stopped.
+   full_events=[]
+   for available_source in available:
+    f=fixture(scenario,available_source,root)
+    full_events.extend({'source_type':available_source,'details':row['details']} for row in parse(f.read_bytes(),available_source,f.name))
+   full_observations=observations(full_events); full_p=evaluate_hypotheses(full_observations)
+   withheld=bool(lead and any(source not in acquired and outcome in MODEL[source] and max(MODEL[source][outcome])>RULES['contradiction_likelihood_ratio']*MODEL[source][outcome][HYPOTHESES.index(lead)] for source,outcome in full_observations.items()))
+   changed=bool(lead and (full_p[HYPOTHESES.index(lead)]<config.support_threshold or full_p.index(max(full_p))!=HYPOTHESES.index(lead)))
+   premature=stop_reason=='automatic sufficiency' and bool(set(available)-set(acquired)) and (withheld or changed)
+   rows.append({'entropy_reduction':initial_entropy-entropy(p),'scenario':scenario,'strategy':strategy,'collection_order':acquired,'sources_examined':len(acquired),'estimated_cost':sum(config.costs[s] for s in acquired),'final_hypothesis':lead,'leading_hypotheses':leaders,'posterior':dict(zip(HYPOTHESES,p)),'final_support':max(p),'final_entropy':entropy(p),'outcome':outcome,'stop_reason':stop_reason,'premature_stop':premature,'contradictory_evidence_uncollected':withheld,'expected_abstention':truths[scenario] is None})
  metrics={}
- for strategy in ('exhaustive','static','adaptive'):
-  group=[x for x in rows if x['strategy']==strategy]; total=len(group)
-  metrics[strategy]={'correct_rate':sum(x['outcome']=='correct' for x in group)/total,'incorrect_rate':sum(x['outcome']=='incorrect' for x in group)/total,'inconclusive_rate':sum(x['outcome']=='inconclusive' for x in group)/total,'sources_examined':sum(x['sources_examined'] for x in group),'estimated_cost':sum(x['estimated_cost'] for x in group)}
+ for strategy in ('exhaustive','static','adaptive','adaptive_v2'):
+  group=[x for x in rows if x['strategy']==strategy]; total=len(group); abstentions=[x for x in group if x['expected_abstention']]
+  metrics[strategy]={'correct_rate':sum(x['outcome']=='correct' for x in group)/total,'incorrect_rate':sum(x['outcome']=='incorrect' for x in group)/total,'inconclusive_rate':sum(x['outcome']=='inconclusive' for x in group)/total,'sources_examined':sum(x['sources_examined'] for x in group),'average_sources':sum(x['sources_examined'] for x in group)/total,'estimated_cost':sum(x['estimated_cost'] for x in group),'average_cost':sum(x['estimated_cost'] for x in group)/total,'premature_stops':sum(x['premature_stop'] for x in group),'expected_abstention_accuracy':sum(x['outcome']=='inconclusive' for x in abstentions)/len(abstentions) if abstentions else None}
  baseline=metrics['exhaustive']
  for metric in metrics.values():
-  metric['acquisition_reduction_percent']=100*(baseline['sources_examined']-metric['sources_examined'])/baseline['sources_examined']
-  metric['cost_reduction_percent']=100*(baseline['estimated_cost']-metric['estimated_cost'])/baseline['estimated_cost']
- return {'results':rows,'metrics':metrics,'limitations':['Synthetic scenarios and modeled collection costs are not generalizable.','Automatic sufficiency is not investigator review.']}
+  metric['acquisition_reduction_percent']=100*(baseline['sources_examined']-metric['sources_examined'])/baseline['sources_examined'] if baseline['sources_examined'] else 0
+  metric['cost_reduction_percent']=100*(baseline['estimated_cost']-metric['estimated_cost'])/baseline['estimated_cost'] if baseline['estimated_cost'] else None
+ return {'configuration':config.model_dump(),'results':rows,'metrics':metrics,'limitations':['Synthetic scenarios and modeled collection costs are not generalizable.','Automatic sufficiency is not investigator review.']}

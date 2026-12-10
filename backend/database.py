@@ -15,3 +15,9 @@ def init():
   CREATE TABLE IF NOT EXISTS custody_history(id TEXT PRIMARY KEY,evidence_id TEXT NOT NULL REFERENCES evidence(id) ON DELETE CASCADE,action TEXT NOT NULL,performed_by TEXT NOT NULL,timestamp TEXT NOT NULL,details TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS investigation_results(id TEXT PRIMARY KEY,case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,signature TEXT NOT NULL,timestamp TEXT NOT NULL,result TEXT NOT NULL);
   ''')
+
+  columns={row['name'] for row in c.execute('PRAGMA table_info(cases)')}
+  if 'case_metadata' not in columns: c.execute("ALTER TABLE cases ADD COLUMN case_metadata TEXT NOT NULL DEFAULT '{}' ")
+  columns={row['name'] for row in c.execute('PRAGMA table_info(evidence)')}
+  if 'current_sha256' not in columns: c.execute('ALTER TABLE evidence ADD COLUMN current_sha256 TEXT')
+  if 'verified_at' not in columns: c.execute('ALTER TABLE evidence ADD COLUMN verified_at TEXT')

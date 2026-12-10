@@ -15,7 +15,14 @@ body:
   content: |-
     {
       "name": "string",
-      "description": ""
+      "description": "string",
+      "investigator": "string",
+      "severity": "string",
+      "scope": {
+        "key_0": "string",
+        "key_1": "string"
+      },
+      "cost_aware": true
     }
 settings: {}
 examples: ./.resources/Update Case.resources/examples

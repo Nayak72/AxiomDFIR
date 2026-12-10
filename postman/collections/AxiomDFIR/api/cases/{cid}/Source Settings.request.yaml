@@ -14,8 +14,8 @@ body:
   type: json
   content: |-
     {
-      "key_0": "string",
-      "key_1": true
+      "key_0": 412.34581265598536,
+      "key_1": false
     }
 settings: {}
 examples: ./.resources/Source Settings.resources/examples

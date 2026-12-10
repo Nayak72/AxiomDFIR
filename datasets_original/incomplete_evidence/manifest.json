@@ -1,0 +1,16 @@
+{
+  "scenario_id": "incomplete_evidence",
+  "display_name": "Incomplete Evidence",
+  "synthetic": true,
+  "initial_source": "network",
+  "available_sources": {
+    "network": true,
+    "authentication": false,
+    "file_activity": false
+  },
+  "estimated_collection_costs": {
+    "network": 4,
+    "authentication": 3,
+    "file_activity": 5
+  }
+}
