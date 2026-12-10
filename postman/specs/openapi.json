@@ -34,7 +34,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Rechecks relevant evidence before returning current case or response state; changes can invalidate dependent reviews and response plans."
       },
       "post": {
         "summary": "Create Case",
@@ -105,7 +106,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Rechecks relevant stored evidence bytes before returning; integrity transitions invalidate dependent reviews and response plans. A file can change again after the check."
       },
       "patch": {
         "summary": "Update Case",
@@ -187,7 +189,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Rechecks relevant stored evidence bytes before returning; integrity transitions invalidate dependent reviews and response plans. A file can change again after the check."
       }
     },
     "/api/cases/{cid}/evidence": {
@@ -224,7 +227,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Rechecks relevant stored evidence bytes before returning; integrity transitions invalidate dependent reviews and response plans. A file can change again after the check."
       },
       "post": {
         "summary": "Add Evidence",
@@ -306,7 +310,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Rechecks relevant stored evidence bytes before returning; integrity transitions invalidate dependent reviews and response plans. A file can change again after the check."
       }
     },
     "/api/evidence/{eid}/verify": {
@@ -417,7 +422,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Returns the same normalized source-linked event shape for the requested evidence item. Rechecks relevant stored evidence bytes before returning; integrity transitions invalidate dependent reviews and response plans. A file can change again after the check."
       }
     },
     "/api/cases/{cid}/timeline": {
@@ -454,7 +460,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Returns source-linked incident events with normalized top-level event_type, original_timestamp, hostname, username, source_ip, destination_ip and description, while retaining details and existing fields. Rechecks relevant stored evidence bytes before returning; integrity transitions invalidate dependent reviews and response plans. A file can change again after the check."
       }
     },
     "/api/cases/{cid}/graph": {
@@ -491,7 +498,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Returns observed event-to-attribute edges and inferred account-to-host associations derived only from verified authentication events, with evidence and source event references. Inference is not proof of causation. Rechecks relevant stored evidence bytes before returning; integrity transitions invalidate dependent reviews and response plans. A file can change again after the check."
       }
     },
     "/api/cases/{cid}/investigate": {
@@ -565,7 +573,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Returns the current assessment with calculation_steps showing priors, likelihoods, normalization and posteriors. Rechecks relevant stored evidence bytes before returning; integrity transitions invalidate dependent reviews and response plans. A file can change again after the check."
       }
     },
     "/api/cases/{cid}/history": {
@@ -745,7 +754,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Generates an advisory response plan with generated_at and optional investigator notes. Checklist updates record timestamped human status changes."
       },
       "patch": {
         "summary": "Update Response Checklist",
@@ -825,7 +835,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Rechecks relevant evidence before returning current case or response state; changes can invalidate dependent reviews and response plans."
       }
     },
     "/api/cases/{cid}/report": {
@@ -1129,7 +1140,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Compares strategies and returns entropy_progression after each acquired source. The response includes tampering_detection: actual SHA-256 comparisons for original and modified copies of selected synthetic network fixtures, including counts and per-scenario results."
       }
     }
   },
@@ -1331,17 +1343,35 @@
         "title": "DemoIn"
       },
       "HTTPValidationError": {
+        "title": "HTTPValidationError",
+        "type": "object",
         "properties": {
           "detail": {
-            "items": {
-              "$ref": "#/components/schemas/ValidationError"
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "fields": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              }
             },
-            "type": "array",
-            "title": "Detail"
+            "required": [
+              "code",
+              "message",
+              "fields"
+            ]
           }
         },
-        "type": "object",
-        "title": "HTTPValidationError"
+        "required": [
+          "detail"
+        ]
       },
       "ReleaseIn": {
         "properties": {
@@ -1447,6 +1477,12 @@
             "type": "boolean",
             "title": "Volatile Evidence Available",
             "default": false
+          },
+          "notes": {
+            "type": "string",
+            "default": "",
+            "maxLength": 4000,
+            "title": "Notes"
           }
         },
         "type": "object",

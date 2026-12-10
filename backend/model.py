@@ -34,6 +34,20 @@ def evaluate_hypotheses(observations, model=MODEL):
         if outcome in model[source]: p=update_posterior(p,model[source][outcome])
     return p
 
+def calculation_steps(observations):
+    p=normalize_probabilities([CONFIG['priors'][h] for h in HYPOTHESES])
+    steps=[]
+    for source in sorted(MODEL):
+        outcome=observations.get(source)
+        if outcome not in MODEL[source]: continue
+        likelihood=MODEL[source][outcome]
+        weighted=[a*b for a,b in zip(p,likelihood)]
+        normalizer=sum(weighted)
+        posterior=normalize_probabilities(weighted)
+        steps.append({'source':source,'outcome':outcome,'prior':dict(zip(HYPOTHESES,p)),'likelihoods':dict(zip(HYPOTHESES,likelihood)),'weighted':dict(zip(HYPOTHESES,weighted)),'normalizer':normalizer,'posterior':dict(zip(HYPOTHESES,posterior))})
+        p=posterior
+    return steps
+
 def entropy(p):
     return -sum(x*math.log2(x) for x in p if x>0)
 

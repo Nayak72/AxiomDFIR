@@ -1,0 +1,21 @@
+$kind: http-request
+description: Missing case name returns the structured validation envelope.
+url: "{{baseUrl}}/api/cases"
+method: POST
+headers:
+  Content-Type: application/json
+  Accept: application/json
+body:
+  type: json
+  content: '{}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Invalid case uses the validation envelope", function () {
+        pm.response.to.have.status(422);
+        const detail = pm.response.json().detail;
+        pm.expect(detail.code).to.eql('VALIDATION_ERROR');
+        pm.expect(detail.fields).to.be.an('array').that.is.not.empty;
+      });
+order: 2500

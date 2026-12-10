@@ -12,6 +12,11 @@ test('primary views have no automatically detected serious accessibility violati
   const failures=results.violations.filter(v=>['critical','serious'].includes(v.impact));
   expect(failures,`${name}: ${JSON.stringify(failures.map(v=>({id:v.id,targets:v.nodes.map(n=>n.target)})))}`).toEqual([]);
  }
+ await page.getByRole('link',{name:'Incident Explorer',exact:true}).click();
+ await page.getByRole('button',{name:/^graph$/i}).click();
+ await expect(page.locator('.react-flow')).toBeVisible();
+ const graphAxe=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze();
+ expect(graphAxe.violations.filter(v=>['critical','serious'].includes(v.impact)).map(v=>v.id)).toEqual([]);
 });
 
 test('keyboard navigation exposes skip link and contains command dialog focus',async({page})=>{
@@ -63,4 +68,23 @@ test('graph and research chart modules load only when their views need them',asy
  await page.getByRole('button',{name:'Run comparison'}).click();
  await expect(page.getByRole('heading',{name:'Conclusion outcomes'})).toBeVisible();
  await expect.poll(()=>requested.some(url=>url.includes('/src/ResearchCharts.jsx'))).toBe(true);
+});
+
+
+test('loading, notifications and information help are accessible',async({page})=>{
+ let release;const gate=new Promise(r=>release=r);
+ await page.route('**/api/cases/*/summary',async route=>{await gate;await route.continue()});
+ await page.goto('/');
+ await page.getByRole('button',{name:'Load scenario'}).click();
+ await expect(page.getByRole('status',{name:'Synchronizing investigation'})).toBeVisible();
+ release();
+ await expect(page.getByRole('heading',{name:'Demo: Contradictory Evidence'})).toBeVisible();
+ await expect(page.getByRole('status').filter({hasText:'Action completed.'})).toBeVisible();
+ await page.getByRole('button',{name:'Dismiss notification'}).click();
+ await expect(page.getByRole('status').filter({hasText:'Action completed.'})).toHaveCount(0);
+ const help=page.getByRole('button',{name:'Explain information gain'}).first();
+ await help.focus();await page.keyboard.press('Enter');
+ await expect(page.getByRole('tooltip')).toContainText('reduce model uncertainty');
+ await page.keyboard.press('Enter');
+ await expect(page.getByRole('tooltip')).toHaveCount(0);
 });

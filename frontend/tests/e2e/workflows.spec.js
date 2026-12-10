@@ -5,8 +5,13 @@ test('controlled investigation, evidence, replay, review and report',async({page
  await page.goto('/');
  await page.getByRole('button',{name:'Load scenario'}).click();
  await expect(page.getByRole('heading',{name:'Demo: Contradictory Evidence'})).toBeVisible();
+ await expect(page.getByRole('status').filter({hasText:'Backend reachable'})).toBeVisible();
+ await expect(page.getByLabel('Verified evidence categories')).toHaveAttribute('value','1');
  await page.getByRole('link',{name:'Evidence Vault'}).click();
+ await expect(page.getByRole('heading',{name:'Evidence modification demonstration'})).toBeVisible();
  await page.getByRole('button',{name:'network.csv'}).click();
+ await expect(page.getByText('Source documentation')).toBeVisible();
+ await expect(page.getByText('Requires investigator review')).toBeVisible();
  await page.getByRole('button',{name:'integrity',exact:true}).click();
  await expect(page.getByText('Reference SHA-256')).toBeVisible();
  await page.getByRole('button',{name:'Verify integrity'}).click();
@@ -18,6 +23,10 @@ test('controlled investigation, evidence, replay, review and report',async({page
  await expect(page.getByText('71.4%').first()).toBeVisible();
  await expect(page.getByText(/INCONCLUSIVE/).first()).toBeVisible();
  await page.getByRole('link',{name:'Incident Explorer'}).click();
+ await expect(page.getByText('Application activity · Investigation').first()).toBeVisible();
+ await page.getByLabel('Event type').selectOption('authentication:success');
+ await expect(page.locator('.timeline-item').first()).toContainText('authentication');
+ await page.getByRole('button',{name:'Clear filters'}).click();
  await page.getByRole('button',{name:/^graph$/i}).click();
  await expect(page.getByRole('button',{name:/EVENT A0/})).toBeAttached();
  await page.getByRole('button',{name:/^replay$/i}).click();
@@ -36,8 +45,11 @@ test('controlled investigation, evidence, replay, review and report',async({page
  await page.getByRole('button',{name:'Preview report'}).click();
  await expect(page.locator('iframe[title="Detailed forensic report preview"]')).toHaveAttribute('src',/preview=true/);
  const downloadPromise=page.waitForEvent('download');
- await page.getByRole('link',{name:'Download detailed PDF'}).click();
+ await page.getByRole('button',{name:'Download detailed PDF'}).click();
  expect((await downloadPromise).suggestedFilename()).toContain('.pdf');
+ await page.route('**/api/cases/*/report?report_type=summary',route=>route.abort());
+ await page.getByRole('button',{name:'Download summary PDF'}).click();
+ await expect(page.getByRole('alert').filter({hasText:'Could not download the report'})).toBeVisible();
 });
 
 test('case creation, evidence upload, switching and refresh',async({page})=>{
@@ -53,6 +65,7 @@ test('case creation, evidence upload, switching and refresh',async({page})=>{
  await page.getByLabel('Acquisition method').fill('Controlled fixture');
  await page.getByLabel('Collection is authorized').check();
  await page.getByLabel('Evidence file').setInputFiles(resolve('../datasets/account_compromise/network.csv'));
+ await expect(page.getByText(/Selected: network.csv/)).toBeVisible();
  await page.getByRole('button',{name:'Register evidence',exact:true}).click();
  await expect(page.getByRole('button',{name:'network.csv'})).toBeVisible();
  await page.getByRole('link',{name:'Case Overview'}).click();
@@ -72,6 +85,7 @@ test('research can select a scenario and export results',async({page})=>{
  for(const name of ['Account Compromise','Authorized Backup','Incomplete Evidence','Insider Misuse']) await page.getByLabel(name,{exact:true}).uncheck();
  await page.getByRole('button',{name:'Run comparison'}).click();
  await expect(page.getByText('1 selected scenarios')).toBeVisible();
+ await expect(page.getByText('1 / 1 modifications detected',{exact:false})).toBeVisible();
  await expect(page.getByText('later contradiction not collected',{exact:false})).toBeVisible();
  const downloadPromise=page.waitForEvent('download');
  await page.getByRole('button',{name:'Export JSON'}).click();
@@ -82,5 +96,6 @@ test('unavailable backend shows a recoverable error',async({page})=>{
  await page.route('**/api/cases',route=>route.abort());
  await page.goto('/');
  await expect(page.getByText('Network Error')).toBeVisible();
+ await expect(page.getByRole('status').filter({hasText:'Backend unavailable'})).toBeVisible();
  await expect(page.getByRole('heading',{name:'Investigation overview'})).toBeVisible();
 });

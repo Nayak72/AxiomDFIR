@@ -68,3 +68,11 @@ def test_backup_start_with_conflicting_destination_does_not_corroborate():
  start={'source_type':'file_activity','details':{**complete['details'],'timestamp':'2026-11-29T09:00:00Z','operation':'backup_started','destination_ip':'198.51.100.2'}}
  net={'source_type':'network','details':{'timestamp':'2026-11-29T09:11:00Z','hostname':'PC','source_ip':'192.0.2.1','destination_ip':'198.51.100.1','bytes':'100','direction':'outbound','expected_transfer':'true'}}
  assert observations([start,complete,net])['file_activity']!='corroborated_backup_execution'
+
+def test_calculation_steps_reconstruct_final_posterior():
+ from model import calculation_steps,HYPOTHESES
+ obs={'network':'unexpected_network_transfer','authentication':'unusual_authentication'}
+ steps=calculation_steps(obs)
+ assert len(steps)==2
+ assert math.isclose(sum(steps[0]['weighted'].values()),steps[0]['normalizer'])
+ assert all(math.isclose(steps[-1]['posterior'][h],v) for h,v in zip(HYPOTHESES,evaluate_hypotheses(obs)))

@@ -73,6 +73,16 @@ def make_report(case, result, evidence, timeline, history, custody, generated_at
  if detailed:
   heading('Reconstructed timeline'); table(['Timestamp (UTC)','Source / event','Reference / integrity'],[[e['timestamp_utc'],pretty(e['source_type'])+' / '+e['details'].get('event_id',''),e['raw_reference']+' / '+('valid' if e['valid'] else 'invalid')] for e in timeline],[48*mm,65*mm,61*mm])
   heading('Evidence relationships'); body('All recorded associations below are source-linked; shared attributes do not establish causation.')
+  diagram_events=[e for e in timeline if e['valid'] and e['details'].get('hostname')]
+  if diagram_events:
+   body('All event-to-host associations are shown below. The table additionally lists other recorded attributes and source references.')
+   for offset in range(0,len(diagram_events),6):
+    group=diagram_events[offset:offset+6]; drawing=Drawing(490,len(group)*30+12)
+    for index,event in enumerate(group):
+     y=len(group)*30-index*30-14
+     drawing.add(Rect(0,y-7,130,20,fillColor=PALE,strokeColor=TEAL)); drawing.add(String(5,y,str(event['details'].get('event_id',event['id']))[:20],fontSize=8,fillColor=INK))
+     drawing.add(Line(130,y+3,240,y+3,strokeColor=TEAL)); drawing.add(Rect(240,y-7,180,20,fillColor=PALE,strokeColor=TEAL)); drawing.add(String(245,y,str(event['details']['hostname'])[:28],fontSize=8,fillColor=INK))
+    story.append(drawing)
   association_rows=[]
   for event in timeline:
    if not event['valid']: continue

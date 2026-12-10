@@ -240,3 +240,85 @@ def test_possible_duplicate_ids_do_not_increase_model_certainty():
  result=client.get(f'/api/cases/{cid}/investigation').json()
  assert result['observations']['network']=='unknown'
  assert any(e.get('possible_duplicate_event_ids') for e in client.get(f'/api/cases/{cid}/timeline').json())
+
+def test_research_progression_and_graph_relationship_provenance():
+ result=client.post('/api/research/compare',json={'scenarios':['contradictory_evidence']}).json()
+ for row in result['results']:
+  assert len(row['entropy_progression'])==row['sources_examined']
+  assert abs(row['entropy_progression'][-1]['entropy_bits']-row['final_entropy'])<1e-9
+ cid=client.post('/api/demo/load',json={'scenario_id':'account_compromise'}).json()['id']
+ edges=client.get(f'/api/cases/{cid}/graph').json()['edges']
+ assert edges and all(edge['relationship_type'] in ('observed','inferred_association') and edge['evidence_ids'] for edge in edges)
+
+def test_inferred_account_host_has_valid_source_and_response_activity():
+ cid=client.post('/api/demo/load',json={'scenario_id':'contradictory_evidence'}).json()['id']
+ client.post(f'/api/demo/{cid}/release-evidence',json={'source_type':'authentication'})
+ graph=client.get(f'/api/cases/{cid}/graph').json()
+ inferred=[e for e in graph['edges'] if e['relationship_type']=='inferred_association']
+ assert inferred and all(e['event_ids'] and e['evidence_ids'] for e in inferred)
+ plan=client.post(f'/api/cases/{cid}/response',json={'notes':'Record investigator context'}).json()
+ assert plan['generated_at'] and plan['inputs']['notes']=='Record investigator context'
+ client.patch(f'/api/cases/{cid}/response',json={'index':0,'status':'reviewed','notes':'Checked'})
+ activity=client.get(f'/api/cases/{cid}').json()['case_metadata']['response_activity']
+ assert len(activity)==2 and all(a['timestamp'] for a in activity)
+ auth=next(e for e in client.get(f'/api/cases/{cid}/evidence').json() if e['source_type']=='authentication')
+ from main import getev,path
+ target=path(getev(auth['id'])); target.write_bytes(target.read_bytes()+b'changed')
+ client.post(f'/api/evidence/{auth["id"]}/verify')
+ assert not any(e['relationship_type']=='inferred_association' for e in client.get(f'/api/cases/{cid}/graph').json()['edges'])
+
+def test_research_tampering_metric_uses_selected_fixtures_without_modification():
+ from main import DATA
+ fixture=DATA/'contradictory_evidence'/'network.csv'; before=fixture.read_bytes()
+ result=client.post('/api/research/compare',json={'scenarios':['contradictory_evidence']}).json()['tampering_detection']
+ assert result['samples']==result['detected']==result['unchanged_controls_matched']==1
+ assert result['results'][0]['original_sha256']!=result['results'][0]['modified_sha256']
+ assert fixture.read_bytes()==before
+
+def test_request_validation_has_consistent_safe_envelope():
+ response=client.post('/api/cases',json={})
+ assert response.status_code==422
+ detail=response.json()['detail']
+ assert detail['code']=='VALIDATION_ERROR' and detail['message'] and detail['fields']
+ assert any('name' in field['location'] for field in detail['fields'])
+
+def test_normalized_event_fields_preserve_original_details():
+ cid=client.post('/api/demo/load',json={'scenario_id':'contradictory_evidence'}).json()['id']
+ rows=client.get(f'/api/cases/{cid}/timeline').json()
+ assert rows
+ for e in rows:
+  assert e['event_id']==e['id'] and e['original_timestamp']==e['details']['timestamp']
+  assert e['hostname']==e['details']['hostname'] and e['event_type'].startswith(e['source_type']+'_')
+  assert e['description'] and e['source_references']
+ eid=client.get(f'/api/cases/{cid}/evidence').json()[0]['id']
+ assert all(e['event_type'] for e in client.get(f'/api/evidence/{eid}/events').json())
+
+def test_read_rechecks_modified_evidence_and_invalidates_state():
+ from main import getev,path
+ cid=client.post('/api/demo/load',json={'scenario_id':'account_compromise'}).json()['id']
+ eid=client.get(f'/api/cases/{cid}/evidence').json()[0]['id']
+ client.post(f'/api/cases/{cid}/review',json={'conclusion':'inconclusive','notes':'Initial review'})
+ client.post(f'/api/cases/{cid}/response',json={})
+ file=path(getev(eid)); file.write_bytes(file.read_bytes()+b'changed')
+ result=client.get(f'/api/cases/{cid}/summary').json()
+ assert result['investigation']['integrity_warning'] and not result['investigation']['observations']
+ assert result['case']['review']['fresh'] is False and result['case']['response']['fresh'] is False
+ assert all(not e['valid'] for e in client.get(f'/api/cases/{cid}/timeline').json())
+ assert not client.get(f'/api/cases/{cid}/graph').json()['nodes']
+ assert client.get(f'/api/evidence/{eid}').json()['integrity_status']=='HASH_MISMATCH'
+ failures=[x for x in client.get(f'/api/evidence/{eid}/custody').json() if x['action']=='INTEGRITY_FAILED']
+ assert len(failures)==1
+
+def test_read_detects_missing_then_restored_evidence():
+ from main import getev,path
+ cid=client.post('/api/demo/load',json={'scenario_id':'incomplete_evidence'}).json()['id']
+ eid=client.get(f'/api/cases/{cid}/evidence').json()[0]['id']; file=path(getev(eid)); original=file.read_bytes()
+ file.unlink()
+ assert client.get(f'/api/cases/{cid}/investigation').json()['integrity_warning']
+ assert client.get(f'/api/evidence/{eid}').json()['integrity_status']=='MISSING'
+ file.write_bytes(original)
+ result=client.get(f'/api/cases/{cid}/summary').json()
+ assert not result['investigation']['integrity_warning']
+ assert client.get(f'/api/evidence/{eid}').json()['integrity_status']=='VERIFIED'
+ history=client.get(f'/api/evidence/{eid}/custody').json()
+ assert len([r for r in history if r['action']=='INTEGRITY_FAILED'])==1

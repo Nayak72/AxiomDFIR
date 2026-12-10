@@ -17,6 +17,9 @@ scripts:
         pm.response.to.have.status(200);
         const result = pm.response.json();
         pm.expect(result.results).to.have.lengthOf(4);
+        pm.expect(result.tampering_detection.samples).to.eql(1);
+        pm.expect(result.tampering_detection.detected).to.eql(1);
+        pm.expect(result.tampering_detection.unchanged_controls_matched).to.eql(1);
         const v1 = result.results.find(row => row.strategy === "adaptive");
         const v2 = result.results.find(row => row.strategy === "adaptive_v2");
         pm.expect(v1.contradictory_evidence_uncollected).to.eql(true);

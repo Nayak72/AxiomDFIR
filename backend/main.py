@@ -3,7 +3,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, JSONResponse
+from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
@@ -11,9 +12,13 @@ from database import ROOT,connect,init
 from parsing import parse,observations,event_fingerprint
 from reporting import make_report
 from findings import extract_findings
-from model import HYPOTHESES,MODEL,COSTS,RULES,evaluate_hypotheses,entropy,rank_sources
+from model import HYPOTHESES,MODEL,COSTS,RULES,evaluate_hypotheses,entropy,rank_sources,calculation_steps
 
 init(); app=FastAPI(title='AxiomDFIR',version='1.0')
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request, exc):
+ fields=[{'location':list(e['loc']),'message':e['msg'],'type':e['type']} for e in exc.errors()]
+ return JSONResponse(status_code=422,content={'detail':{'code':'VALIDATION_ERROR','message':'Request validation failed','fields':fields}})
 app.add_middleware(CORSMiddleware,allow_origins=os.environ.get('AXIOM_ORIGINS','http://localhost:5173,http://127.0.0.1:5173').split(','),allow_methods=['*'],allow_headers=['*'])
 DATA=Path(__file__).resolve().parents[1]/'datasets'
 MAX=int(os.environ.get('AXIOM_MAX_UPLOAD_BYTES','5242880'))
@@ -51,10 +56,19 @@ def verify(eid, record=True):
  except FileNotFoundError: status='MISSING'
  except OSError: status='READ_ERROR'
  with connect() as c:
+  c.execute('BEGIN IMMEDIATE')
+  current=c.execute('SELECT integrity_status FROM evidence WHERE id=?',(eid,)).fetchone()
+  if not current: fail('Evidence not found',404)
+  changed=status!=current['integrity_status']
   c.execute('UPDATE evidence SET integrity_status=?,current_sha256=?,verified_at=? WHERE id=?',(status,h.hexdigest() if status in ('VERIFIED','HASH_MISMATCH') else None,now(),eid))
-  if record or status!=e['integrity_status']: custody(c,eid,'INTEGRITY_VERIFIED' if status=='VERIFIED' else 'INTEGRITY_FAILED',status)
-  if status!=e['integrity_status']: mark_stale(c,e['case_id'],'Evidence integrity changed')
+  if record or changed: custody(c,eid,'INTEGRITY_VERIFIED' if status=='VERIFIED' else 'INTEGRITY_FAILED',status)
+  if changed: mark_stale(c,e['case_id'],'Evidence integrity changed')
  return status
+
+def verify_case(case_id):
+ getcase(case_id)
+ with connect() as c: ids=[row['id'] for row in c.execute('SELECT id FROM evidence WHERE case_id=?',(case_id,))]
+ for eid in ids: verify(eid,record=False)
 
 def upload(case_id,source,filename,data,meta):
  getcase(case_id)
@@ -93,6 +107,8 @@ def events(case_id,valid_only=True):
     if old and new and old!=new: existing.setdefault('conflicting_fields',[]).append(field)
     elif not old and new: existing['details'][field]=e['details'][field]
    continue
+  d=e['details']; subtype=d.get('status') if e['source_type']=='authentication' else d.get('operation') if e['source_type']=='file_activity' else d.get('direction')
+  e.update({'event_id':e['id'],'original_timestamp':d.get('timestamp'),'event_type':f"{e['source_type']}_{subtype or 'unknown'}",'hostname':d.get('hostname'),'username':d.get('username'),'source_ip':d.get('source_ip'),'destination_ip':d.get('destination_ip'),'description':f"Recorded {e['source_type'].replace('_',' ')}: {subtype or 'unknown'}"})
   e['source_references']=[ref]; seen[key]=e; result.append(e)
  # Different event IDs with the same category, time and core fields may be
  # re-exports or distinct events. Preserve both and abstain from certainty.
@@ -139,7 +155,7 @@ def assess(case_id,save=True,check_integrity=False):
  sufficient=max(p)>=RULES['support_threshold'] and informative>=2 and not invalid and not contradiction
  status='PENDING_CORROBORATION' if sufficient and (needs_corroboration or risk_checkpoint) else 'READY_FOR_REVIEW' if sufficient else ('ADDITIONAL_EVIDENCE_REQUIRED' if ranks else 'INCONCLUSIVE') if ev else 'NOT_STARTED'
  findings=extract_findings(es)
- result={'observations':obs,'checkpoint':{'potential_contradiction_risk':max(((r['potential_contradiction_risk'] or 0) for r in ranks),default=0) if lead else None,'file_corroboration_pending':needs_corroboration,'risk_threshold':RULES['contradiction_risk_threshold']},'findings':findings,'leading_hypotheses':tied if informative else [],'out_of_scope_count':len(all_events)-len(es),'posterior':dict(zip(HYPOTHESES,p)),'entropy_bits':entropy(p),'leading_hypothesis':lead,'status':status,'recommendations':ranks,'matrix':matrix,'integrity_warning':invalid,'limitations':['Illustrative, uncalibrated likelihoods; support is not a probability of guilt.','Conditional independence is assumed; backup corroboration can reuse network evidence.','A matching hash does not establish truth or lawful acquisition.']}
+ result={'calculation_steps':calculation_steps(obs),'observations':obs,'checkpoint':{'potential_contradiction_risk':max(((r['potential_contradiction_risk'] or 0) for r in ranks),default=0) if lead else None,'file_corroboration_pending':needs_corroboration,'risk_threshold':RULES['contradiction_risk_threshold']},'findings':findings,'leading_hypotheses':tied if informative else [],'out_of_scope_count':len(all_events)-len(es),'posterior':dict(zip(HYPOTHESES,p)),'entropy_bits':entropy(p),'leading_hypothesis':lead,'status':status,'recommendations':ranks,'matrix':matrix,'integrity_warning':invalid,'limitations':['Illustrative, uncalibrated likelihoods; support is not a probability of guilt.','Conditional independence is assumed; backup corroboration can reuse network evidence.','A matching hash does not establish truth or lawful acquisition.']}
  sig=hashlib.sha256(json.dumps(result,sort_keys=True).encode()).hexdigest()
  if save:
   with connect() as c:
@@ -177,7 +193,7 @@ class ReviewIn(BaseModel):
  conclusion:str; notes:str=''; disagreement_justification:str=''; contradiction_acknowledgment:str=''; supporting_evidence_ids:list[str]=Field(default_factory=list)
 class ResponseChecklistIn(BaseModel):
  index:int=Field(ge=0); status:str; notes:str=''
-class ResponseIn(BaseModel): severity:str='medium'; ongoing_harm:bool=False; volatile_evidence_available:bool=False
+class ResponseIn(BaseModel): severity:str='medium'; ongoing_harm:bool=False; volatile_evidence_available:bool=False; notes:str=Field(default='',max_length=4000)
 
 def newcase(name,description='',scenario=None,sources=None,metadata=None):
  cid=uid(); sources=sources or {s:{'available':True,'authorized':True,'cost':cost} for s,cost in COSTS.items()}
@@ -192,9 +208,11 @@ def create_case(body:CaseIn):
 @app.get('/api/cases')
 def list_cases():
  with connect() as c: ids=[x['id'] for x in c.execute('SELECT id FROM cases ORDER BY created_at DESC')]
+ for i in ids: verify_case(i)
  return [getcase(i) for i in ids]
 @app.get('/api/cases/{cid}')
-def case(cid:str): return getcase(cid)
+def case(cid:str):
+ verify_case(cid); return getcase(cid)
 @app.patch('/api/cases/{cid}')
 def update_case(cid:str,body:CasePatch):
  case=getcase(cid); changes=body.model_dump(exclude_unset=True); meta=case['case_metadata']
@@ -208,11 +226,11 @@ def update_case(cid:str,body:CasePatch):
  return getcase(cid)
 @app.get('/api/cases/{cid}/summary')
 def summary(cid:str):
- result=assess(cid)
+ result=assess(cid,check_integrity=True)
  return {'case':getcase(cid),'evidence_count':len(list_evidence(cid)),'event_count':len(events(cid)),'investigation':result}
 @app.get('/api/cases/{cid}/evidence')
 def list_evidence(cid:str):
- getcase(cid)
+ verify_case(cid)
  with connect() as c: ids=[x['id'] for x in c.execute('SELECT id FROM evidence WHERE case_id=? ORDER BY uploaded_at',(cid,))]
  return [public(getev(i)) for i in ids]
 @app.post('/api/cases/{cid}/evidence')
@@ -228,7 +246,8 @@ async def add_evidence(cid:str,file:UploadFile=File(...),source_type:str=Form(..
  assess(cid)
  return result
 @app.get('/api/evidence/{eid}')
-def evidence(eid:str): return public(getev(eid))
+def evidence(eid:str):
+ verify(eid,record=False); return public(getev(eid))
 @app.post('/api/evidence/{eid}/verify')
 def verify_endpoint(eid:str):
  status=verify(eid); result=assess(getev(eid)['case_id']); return {'integrity_status':status,'investigation':result}
@@ -238,15 +257,15 @@ def history_custody(eid:str):
  with connect() as c: return [dict(r) for r in c.execute('SELECT * FROM custody_history WHERE evidence_id=? ORDER BY rowid',(eid,))]
 @app.get('/api/evidence/{eid}/events')
 def evidence_events(eid:str):
- e=getev(eid); return [x for x in events(e['case_id'],False) if any(ref['evidence_id']==eid for ref in x['source_references'])]
+ e=getev(eid); verify_case(e['case_id']); return [x for x in events(e['case_id'],False) if any(ref['evidence_id']==eid for ref in x['source_references'])]
 @app.get('/api/cases/{cid}/timeline')
 def timeline(cid:str):
- assess(cid); rows=events(cid,False); scope=getcase(cid)['case_metadata'].get('scope',{})
+ assess(cid,check_integrity=True); rows=events(cid,False); scope=getcase(cid)['case_metadata'].get('scope',{})
  for row in rows: row['in_scope']=bool(scoped_events([row],scope))
  return rows
 @app.get('/api/cases/{cid}/graph')
 def graph(cid:str):
- assess(cid); es=events(cid); inventory={e['id']:e for e in list_evidence(cid)}; nodes={}; edges=[]
+ assess(cid,check_integrity=True); es=events(cid); inventory={e['id']:e for e in list_evidence(cid)}; nodes={}; edges=[]
  fields=('hostname','username','source_ip','destination_ip','session_id','file_name','job_id')
  for e in es:
   eid=e['id']; nodes[eid]={'id':eid,'label':e['details'].get('event_id',eid),'kind':'event','source_type':e['source_type'],'timestamp_utc':e['timestamp_utc']}
@@ -255,17 +274,21 @@ def graph(cid:str):
    if val:
     # A session or job ID is scoped to its recorded host to avoid implying cross-host identity.
     context=e['details'].get('hostname','') if key in ('session_id','job_id','file_name') else ''
-    target=f'{key}:{context}:{val}'; nodes[target]={'id':target,'label':val,'kind':key,'hostname':context or None}; edges.append({'id':f'{eid}:{target}','source':eid,'target':target,'label':'recorded '+key})
+    target=f'{key}:{context}:{val}'; nodes[target]={'id':target,'label':val,'kind':key,'hostname':context or None}; edges.append({'id':f'{eid}:{target}','source':eid,'target':target,'label':'recorded '+key,'relationship_type':'observed','evidence_ids':sorted({r['evidence_id'] for r in e['source_references'] if r['valid']})})
+  if e['source_type']=='authentication' and e['details'].get('status')=='success' and e['details'].get('username') and e['details'].get('hostname'):
+   username='username::'+e['details']['username']; host='hostname::'+e['details']['hostname']
+   refs=sorted({ref['evidence_id'] for ref in e['source_references'] if ref['valid']})
+   if refs: edges.append({'id':f'inferred:{eid}','source':username,'target':host,'label':'account associated with host','relationship_type':'inferred_association','evidence_ids':refs,'event_ids':[eid]})
   for ref in e['source_references']:
    item=inventory.get(ref['evidence_id'])
    if item and item['integrity_status']=='VERIFIED':
     target='evidence:'+item['id']; nodes[target]={'id':target,'label':item['original_filename'],'kind':'evidence','evidence_id':item['id']}
-    edges.append({'id':f'{eid}:{target}','source':eid,'target':target,'label':'source evidence'})
+    edges.append({'id':f'{eid}:{target}','source':eid,'target':target,'label':'source evidence','relationship_type':'observed','evidence_ids':[item['id']]})
  return {'nodes':list(nodes.values()),'edges':edges,'note':'Recorded associations are not proof of causation.'}
 @app.post('/api/cases/{cid}/investigate')
 def investigate(cid:str): return assess(cid,check_integrity=True)
 @app.get('/api/cases/{cid}/investigation')
-def current_investigation(cid:str): return assess(cid,save=False)
+def current_investigation(cid:str): return assess(cid,save=False,check_integrity=True)
 @app.get('/api/cases/{cid}/history')
 def investigation_history(cid:str):
  getcase(cid)
@@ -317,8 +340,11 @@ def response(cid:str,body:ResponseIn):
   {'category':'Eradication guidance','action':'After authorized analysis, review the cause and consider appropriate remediation.','reason':'Prevent recurrence after evidence and risk are assessed.','evidence_impact':'Changes may alter artifacts; document them before proceeding.'},
   {'category':'Recovery verification','action':'Verify recovery with the authorized team and document the outcome.','reason':'Confirm that normal operation can safely resume.','evidence_impact':'Retain relevant records for follow-up.'}]
  for item in details: item.update({'related_evidence_ids':evidence_ids,'human_review_required':True})
- plan={'priority':priority,'actions':[x['action'] for x in details],'action_details':details,'warnings':['Evidence integrity issue requires review.'] if result['integrity_warning'] else [],'advisory_only':True,'fresh':True,'inputs':body.model_dump()}
- with connect() as c: c.execute('UPDATE cases SET response=? WHERE id=?',(json.dumps(plan),cid))
+ plan={'generated_at':now(),'priority':priority,'actions':[x['action'] for x in details],'action_details':details,'warnings':['Evidence integrity issue requires review.'] if result['integrity_warning'] else [],'advisory_only':True,'fresh':True,'inputs':body.model_dump()}
+ with connect() as c:
+  case=getcase(cid); meta=case['case_metadata']; history=meta.setdefault('response_activity',[])
+  history.append({'timestamp':plan['generated_at'],'kind':'Response plan generated','description':priority})
+  c.execute('UPDATE cases SET response=?,case_metadata=? WHERE id=?',(json.dumps(plan),json.dumps(meta),cid))
  return plan
 @app.patch('/api/cases/{cid}/response')
 def update_response_checklist(cid:str,body:ResponseChecklistIn):
@@ -328,10 +354,12 @@ def update_response_checklist(cid:str,body:ResponseChecklistIn):
  if body.index>=len(plan.get('actions',[])): fail('Invalid action index')
  checklist=plan.setdefault('checklist',{})
  checklist[str(body.index)]={'status':body.status,'notes':body.notes,'updated_at':now()}
- with connect() as c: c.execute('UPDATE cases SET response=? WHERE id=?',(json.dumps(plan),cid))
+ meta=case['case_metadata']; meta.setdefault('response_activity',[]).append({'timestamp':checklist[str(body.index)]['updated_at'],'kind':'Response checklist updated','description':f'Action {body.index+1}: {body.status}'})
+ with connect() as c: c.execute('UPDATE cases SET response=?,case_metadata=? WHERE id=?',(json.dumps(plan),json.dumps(meta),cid))
  return plan
 @app.get('/api/cases/{cid}/response')
-def get_response(cid:str): return getcase(cid)['response']
+def get_response(cid:str):
+ verify_case(cid); return getcase(cid)['response']
 @app.get('/api/cases/{cid}/report')
 def report(cid:str, report_type:str='detailed', preview:bool=False):
  if report_type not in ('summary','detailed'): fail('Report type must be summary or detailed')
@@ -426,7 +454,7 @@ def research(config:ResearchConfig|None=None):
  for manifest in selected:
   scenario=manifest['scenario_id']; available=[s for s in COSTS if manifest['available_sources'][s]]
   for strategy in ('exhaustive','static','adaptive','adaptive_v2'):
-   acquired=[]; ev=[]; p=[1/3]*3; stop_reason='all available sources collected'
+   acquired=[]; ev=[]; progression=[]; p=[1/3]*3; stop_reason='all available sources collected'
    while True:
     if not acquired: source='network'
     else:
@@ -443,6 +471,7 @@ def research(config:ResearchConfig|None=None):
      else: source=next(s for s in ('file_activity','authentication','network') if s in remaining)
     f=fixture(scenario,source,root); parsed=parse(f.read_bytes(),source,f.name)
     ev += [{'source_type':source,'details':e['details']} for e in parsed]; acquired.append(source)
+    progression.append({'step':len(acquired),'source_type':source,'entropy_bits':entropy(evaluate_hypotheses(observations(ev)))})
    obs=observations(ev); p=evaluate_hypotheses(obs); leaders=[HYPOTHESES[i] for i,v in enumerate(p) if math.isclose(v,max(p),abs_tol=1e-9)]; lead=leaders[0] if len(leaders)==1 else None
    contradiction=any(max(MODEL[s][o])>RULES['contradiction_likelihood_ratio']*MODEL[s][o][p.index(max(p))] for s,o in obs.items() if o in MODEL[s])
    sufficient=max(p)>=config.support_threshold and sum(x!='unknown' for x in obs.values())>=2 and not contradiction
@@ -457,7 +486,7 @@ def research(config:ResearchConfig|None=None):
    withheld=bool(lead and any(source not in acquired and outcome in MODEL[source] and max(MODEL[source][outcome])>RULES['contradiction_likelihood_ratio']*MODEL[source][outcome][HYPOTHESES.index(lead)] for source,outcome in full_observations.items()))
    changed=bool(lead and (full_p[HYPOTHESES.index(lead)]<config.support_threshold or full_p.index(max(full_p))!=HYPOTHESES.index(lead)))
    premature=stop_reason=='automatic sufficiency' and bool(set(available)-set(acquired)) and (withheld or changed)
-   rows.append({'entropy_reduction':initial_entropy-entropy(p),'scenario':scenario,'strategy':strategy,'collection_order':acquired,'sources_examined':len(acquired),'estimated_cost':sum(config.costs[s] for s in acquired),'final_hypothesis':lead,'leading_hypotheses':leaders,'posterior':dict(zip(HYPOTHESES,p)),'final_support':max(p),'final_entropy':entropy(p),'outcome':outcome,'stop_reason':stop_reason,'premature_stop':premature,'contradictory_evidence_uncollected':withheld,'expected_abstention':truths[scenario] is None})
+   rows.append({'entropy_progression':progression,'entropy_reduction':initial_entropy-entropy(p),'scenario':scenario,'strategy':strategy,'collection_order':acquired,'sources_examined':len(acquired),'estimated_cost':sum(config.costs[s] for s in acquired),'final_hypothesis':lead,'leading_hypotheses':leaders,'posterior':dict(zip(HYPOTHESES,p)),'final_support':max(p),'final_entropy':entropy(p),'outcome':outcome,'stop_reason':stop_reason,'premature_stop':premature,'contradictory_evidence_uncollected':withheld,'expected_abstention':truths[scenario] is None})
  metrics={}
  for strategy in ('exhaustive','static','adaptive','adaptive_v2'):
   group=[x for x in rows if x['strategy']==strategy]; total=len(group); abstentions=[x for x in group if x['expected_abstention']]
@@ -466,4 +495,11 @@ def research(config:ResearchConfig|None=None):
  for metric in metrics.values():
   metric['acquisition_reduction_percent']=100*(baseline['sources_examined']-metric['sources_examined'])/baseline['sources_examined'] if baseline['sources_examined'] else 0
   metric['cost_reduction_percent']=100*(baseline['estimated_cost']-metric['estimated_cost'])/baseline['estimated_cost'] if baseline['estimated_cost'] else None
- return {'configuration':config.model_dump(),'results':rows,'metrics':metrics,'limitations':['Synthetic scenarios and modeled collection costs are not generalizable.','Automatic sufficiency is not investigator review.']}
+ samples=[]
+ for manifest in selected:
+  original=fixture(manifest['scenario_id'],'network',root).read_bytes()
+  modified=original+b'\n# controlled research modification\n'
+  original_hash=hashlib.sha256(original).hexdigest(); modified_hash=hashlib.sha256(modified).hexdigest()
+  samples.append({'scenario':manifest['scenario_id'],'original_sha256':original_hash,'modified_sha256':modified_hash,'detected':original_hash!=modified_hash,'unchanged_control_matches':original_hash==hashlib.sha256(original).hexdigest()})
+ tampering={'samples':len(samples),'detected':sum(x['detected'] for x in samples),'unchanged_controls_matched':sum(x['unchanged_control_matches'] for x in samples),'results':samples,'method':'SHA-256 of original fixture bytes compared with an in-memory copy containing an appended modification.','limitation':'Synthetic sample only; this does not establish universal detection or source authenticity.'}
+ return {'configuration':config.model_dump(),'results':rows,'metrics':metrics,'tampering_detection':tampering,'limitations':['Synthetic scenarios and modeled collection costs are not generalizable.','Automatic sufficiency is not investigator review.']}
