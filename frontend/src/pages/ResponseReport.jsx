@@ -37,6 +37,7 @@ export default function ResponseReport() {
   });
   const [dispositions, setDispositions] = useState({});
   const [reviewUnsaved, setReviewUnsaved] = useState(false);
+  const [reviewDraftRevision, setReviewDraftRevision] = useState(null);
 
   const [reportType, setReportType] = useState('detailed');
   const [previewZoom, setPreviewZoom] = useState('fit');
@@ -69,6 +70,7 @@ export default function ResponseReport() {
       });
       setDispositions({});
       setReviewUnsaved(false);
+      setReviewDraftRevision(null);
       return;
     }
 
@@ -118,6 +120,7 @@ export default function ResponseReport() {
         setDispositions({});
       }
       setReviewUnsaved(false);
+      setReviewDraftRevision(null);
     } else {
       // Same case refresh: update authoritative severity if backend severity changed, but keep unsaved text edits
       if (lastCaseSeverityRef.current !== caseSeverity) {
@@ -269,8 +272,27 @@ export default function ResponseReport() {
     }
   };
 
+  const activeAssessmentRevision = assessment.assessment_revision;
+  const reviewDraftStale = Boolean(
+    reviewUnsaved && reviewDraftRevision && reviewDraftRevision !== activeAssessmentRevision
+  );
+  const markReviewDirty = () => {
+    setReviewUnsaved(true);
+    setReviewDraftRevision((prev) => prev || activeAssessmentRevision);
+  };
+  const selectedModelSupport =
+    reviewForm.conclusion !== 'inconclusive' ? assessment.posterior?.[reviewForm.conclusion] ?? 0 : null;
+  const isManualDisagreementDraft = Boolean(
+    reviewForm.conclusion !== 'inconclusive' &&
+      (reviewForm.conclusion !== assessment.leading_hypothesis ||
+        (selectedModelSupport !== null && selectedModelSupport < 0.8))
+  );
+
   const submitReview = async (e) => {
     e.preventDefault();
+    if (reviewDraftStale) {
+      return;
+    }
     const dispList = contradictions.map((m) => {
       const d = dispositions[m.observation_id] || {};
       return {
@@ -286,12 +308,13 @@ export default function ResponseReport() {
         api.post(`/cases/${id}/review`, {
           ...reviewForm,
           contradiction_dispositions: dispList,
-          assessment_revision: assessment.assessment_revision,
+          assessment_revision: reviewDraftRevision || activeAssessmentRevision,
         }),
       'Investigator review recorded.'
     );
     if (res) {
       setReviewUnsaved(false);
+      setReviewDraftRevision(null);
     }
   };
 
@@ -531,11 +554,35 @@ export default function ResponseReport() {
                   <span className="mono">{assessment.assessment_revision}</span>
                 </p>
               </div>
-              <HelpTip
-                label="Explain review conclusion"
-                text="Supported conclusions require sufficient reviewed evidence and documented resolution of any contradictions using contradiction-specific verified evidence."
-              />
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                {reviewDraftStale ? (
+                  <StatusBadge value="Draft outdated" tone="warning" />
+                ) : reviewUnsaved ? (
+                  <StatusBadge value="Unsaved draft" tone="info" />
+                ) : null}
+                <HelpTip
+                  label="Explain review conclusion"
+                  text="Supported conclusions require sufficient reviewed evidence and documented resolution of any contradictions using contradiction-specific verified evidence."
+                />
+              </div>
             </div>
+
+            {reviewDraftStale && (
+              <div className="notice-bar warning" role="alert" style={{ marginBottom: 10 }}>
+                <div>
+                  <strong>Underlying findings changed while editing.</strong> Your unsaved notes were preserved, but this draft started at revision{' '}
+                  <span className="mono">{reviewDraftRevision}</span> while current findings are revision{' '}
+                  <span className="mono">{assessment.assessment_revision}</span>. Review the updated assessment before submitting.
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setReviewDraftRevision(assessment.assessment_revision)}
+                >
+                  Acknowledge updated findings
+                </button>
+              </div>
+            )}
 
             <form className="form-grid" onSubmit={submitReview}>
               {contradictions.length > 0 && (
@@ -551,7 +598,7 @@ export default function ResponseReport() {
                       investigator_notes: '',
                     };
                     const setField = (patch) => {
-                      setReviewUnsaved(true);
+                      markReviewDirty();
                       setDispositions({ ...dispositions, [m.observation_id]: { ...current, ...patch } });
                     };
                     return (
@@ -613,7 +660,7 @@ export default function ResponseReport() {
                   className="select"
                   value={reviewForm.conclusion}
                   onChange={(e) => {
-                    setReviewUnsaved(true);
+                    markReviewDirty();
                     setReviewForm({ ...reviewForm, conclusion: e.target.value });
                   }}
                 >
@@ -624,6 +671,16 @@ export default function ResponseReport() {
                 </select>
               </label>
 
+              {isManualDisagreementDraft && (
+                <div className="notice-bar warning">
+                  <div>
+                    <strong>Manual investigator interpretation (not model-supported):</strong> Selected hypothesis{' '}
+                    {label(reviewForm.conclusion)} has {(selectedModelSupport * 100).toFixed(2)}% model support
+                    (below the 80% threshold). Model posterior probabilities remain unchanged; provide a clear justification and verified finding evidence.
+                  </div>
+                </div>
+              )}
+
               <label className="field">
                 <span>Review notes</span>
                 <textarea
@@ -632,7 +689,7 @@ export default function ResponseReport() {
                   rows="3"
                   value={reviewForm.notes}
                   onChange={(e) => {
-                    setReviewUnsaved(true);
+                    markReviewDirty();
                     setReviewForm({ ...reviewForm, notes: e.target.value });
                   }}
                 />
@@ -645,7 +702,7 @@ export default function ResponseReport() {
                   rows="2"
                   value={reviewForm.disagreement_justification}
                   onChange={(e) => {
-                    setReviewUnsaved(true);
+                    markReviewDirty();
                     setReviewForm({ ...reviewForm, disagreement_justification: e.target.value });
                   }}
                 />
@@ -660,7 +717,7 @@ export default function ResponseReport() {
                         type="checkbox"
                         checked={reviewForm.supporting_evidence_ids.includes(ev.id)}
                         onChange={(e) => {
-                          setReviewUnsaved(true);
+                          markReviewDirty();
                           setReviewForm({
                             ...reviewForm,
                             supporting_evidence_ids: e.target.checked
@@ -677,7 +734,7 @@ export default function ResponseReport() {
               </fieldset>
 
               <div>
-                <button type="submit" className="btn" disabled={mutating}>
+                <button type="submit" className="btn" disabled={mutating || reviewDraftStale}>
                   Record reviewed finding
                 </button>
               </div>
@@ -689,21 +746,44 @@ export default function ResponseReport() {
               <h2>Saved review &amp; history</h2>
               {savedReview && (
                 <StatusBadge
-                  value={savedReview.fresh === false ? 'Outdated' : 'Current'}
-                  tone={savedReview.fresh === false ? 'warning' : 'success'}
+                  value={
+                    savedReview.fresh === false
+                      ? 'Outdated'
+                      : savedReview.conclusion_basis === 'manual_investigator_interpretation'
+                        ? 'Manual disagreement'
+                        : 'Current'
+                  }
+                  tone={
+                    savedReview.fresh === false ||
+                    savedReview.conclusion_basis === 'manual_investigator_interpretation'
+                      ? 'warning'
+                      : 'success'
+                  }
                 />
               )}
             </div>
             {savedReview ? (
-              <div className="notice-bar info">
+              <div className={`notice-bar ${savedReview.conclusion_basis === 'manual_investigator_interpretation' ? 'warning' : 'info'}`}>
                 <div>
                   <strong>
-                    {savedReview.fresh === false ? 'Outdated review' : 'Reviewed'}: {label(savedReview.conclusion)}
+                    {savedReview.fresh === false
+                      ? 'Outdated review'
+                      : savedReview.conclusion_basis === 'manual_investigator_interpretation'
+                        ? 'Manual investigator interpretation (not model-supported)'
+                        : savedReview.conclusion_basis === 'model_supported'
+                          ? 'Model-supported review'
+                          : 'Reviewed'}
+                    : {label(savedReview.conclusion)}
                   </strong>
                   <div className="muted" style={{ marginTop: 2 }}>
                     {savedReview.notes}
                     {savedReview.stale_reason ? ` · ${savedReview.stale_reason}` : ''}
                   </div>
+                  {savedReview.interpretation_limitations && (
+                    <div className="muted" style={{ marginTop: 4, fontSize: 11 }}>
+                      {savedReview.interpretation_limitations}
+                    </div>
+                  )}
                 </div>
               </div>
             ) : (

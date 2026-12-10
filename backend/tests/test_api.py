@@ -707,3 +707,84 @@ def test_v211_research_variations_and_abstention_metrics():
  # Stripping baseline flags yields unknown observations -> expected_sufficient=False & appropriate_abstention
  assert v2_miss['expected_sufficient'] is False
  assert v2_miss['outcome']=='inconclusive' and v2_miss['abstention_classification']=='appropriate_abstention'
+
+def test_freeze_disagreement_distinguished_from_model_supported():
+ demo=client.post('/api/demo/load',json={'scenario_id':'insider_misuse'}).json(); cid=demo['id']
+ for src in ('authentication','file_activity'):
+  assert client.post(f'/api/demo/{cid}/release-evidence',json={'source_type':src}).status_code==200
+ inv=client.get(f'/api/cases/{cid}/investigation').json()
+ assert inv['leading_hypothesis']=='insider_misuse' and inv['posterior']['account_compromise']<0.20
+ ev_id=next(e['id'] for e in client.get(f'/api/cases/{cid}/evidence').json() if e['source_type']=='network')
+
+ # Brief placeholder justification rejected (400)
+ short_req={'conclusion':'account_compromise','notes':'Manual override attempt','disagreement_justification':'override','supporting_evidence_ids':[ev_id],'assessment_revision':inv['assessment_revision']}
+ assert client.post(f'/api/cases/{cid}/review',json=short_req).status_code==400
+
+ # Valid manual disagreement records clear basis, preserves posterior, and clearly labels PDF report
+ valid_req={**short_req,'disagreement_justification':'Investigator notes possible credential sharing outside the observed telemetry window.'}
+ rev=client.post(f'/api/cases/{cid}/review',json=valid_req)
+ assert rev.status_code==200
+ rj=rev.json()
+ assert rj['conclusion']=='account_compromise'
+ assert rj['conclusion_basis']=='manual_investigator_interpretation'
+ assert rj['model_supported'] is False
+ assert rj['investigator_disagreement'] is True
+ assert rj['model_leading_hypothesis']=='insider_misuse'
+ assert rj['selected_hypothesis_support']<0.20
+ assert 'not model-supported' in rj['interpretation_limitations'].lower()
+ assert client.get(f'/api/cases/{cid}/investigation').json()['posterior']==inv['posterior']
+
+ # Model-supported review on authorized_backup marks model_supported=True
+ ab=client.post('/api/demo/load',json={'scenario_id':'authorized_backup'}).json(); ab_id=ab['id']
+ for src in ('authentication','file_activity'):
+  assert client.post(f'/api/demo/{ab_id}/release-evidence',json={'source_type':src}).status_code==200
+ ab_inv=client.get(f'/api/cases/{ab_id}/investigation').json()
+ ab_evs=client.get(f'/api/cases/{ab_id}/evidence').json()
+ f_id=next(e['id'] for e in ab_evs if e['source_type']=='file_activity')
+ n_id=next(e['id'] for e in ab_evs if e['source_type']=='network')
+ ab_rev=client.post(f'/api/cases/{ab_id}/review',json={
+  'conclusion':'authorized_backup',
+  'notes':'Backup schedule confirmed.',
+  'supporting_evidence_ids':[f_id,n_id],
+  'assessment_revision':ab_inv['assessment_revision'],
+  'contradiction_dispositions':[{'observation_id':'network:unexpected_network_transfer','status':'explained_with_supporting_evidence','related_evidence_ids':[f_id,n_id],'explanation':'JOB01 matches transfer target.'}],
+ })
+ assert ab_rev.status_code==200
+ assert ab_rev.json()['conclusion_basis']=='model_supported' and ab_rev.json()['model_supported'] is True
+
+def test_freeze_response_precedence_all_hypotheses():
+ for sid in ('account_compromise','insider_misuse','authorized_backup'):
+  cid=client.post('/api/demo/load',json={'scenario_id':sid}).json()['id']
+  for src in ('authentication','file_activity'):
+   assert client.post(f'/api/demo/{cid}/release-evidence',json={'source_type':src}).status_code==200
+
+  urgent=client.post(f'/api/cases/{cid}/response',json={'severity':'medium','ongoing_harm':True,'volatile_evidence_available':True})
+  assert urgent.status_code==200
+  u=urgent.json()
+  assert u['priority']=='Urgent containment' and u['advisory_only'] is True
+  joined=' '.join(u['actions']).lower()
+  assert 'without delaying' in joined
+  assert 'before taking disruptive' not in joined
+  assert 'avoid disruptive' not in joined
+  assert all(item['human_review_required'] is True for item in u['action_details'])
+
+  calm=client.post(f'/api/cases/{cid}/response',json={'severity':'low','ongoing_harm':False,'volatile_evidence_available':False})
+  assert calm.status_code==200
+  cplan=calm.json()
+  assert cplan['priority']=='Further investigation' and cplan['advisory_only'] is True
+  if sid=='authorized_backup':
+   assert 'before taking disruptive' in ' '.join(cplan['actions']).lower()
+
+def test_freeze_workspace_consistency_conflict_409(monkeypatch):
+ import main
+ cid=client.post('/api/cases',json={'name':'Snapshot conflict test'}).json()['id']
+ calls={'n':0}
+ orig=main.getcase
+ def shifting_case(c_id):
+  calls['n']+=1
+  obj=orig(c_id)
+  obj['case_metadata']={**obj['case_metadata'],'concurrent_bump':calls['n']}
+  return obj
+ monkeypatch.setattr(main,'getcase',shifting_case)
+ res=client.get(f'/api/cases/{cid}/workspace')
+ assert res.status_code==409 and res.json()['detail']['code']=='WORKSPACE_SNAPSHOT_CONFLICT'

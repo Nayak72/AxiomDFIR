@@ -104,7 +104,11 @@ export function InvestigationProvider({ children }) {
       .catch((e) => {
         if (axios.isCancel(e)) return;
         if (reqGen === generation.current && activeIdRef.current === requestedId) {
-          setError(e.response?.data?.detail?.message || e.message);
+          if (e.response?.status === 409) {
+            setError('Workspace snapshot changed concurrently during assembly. Click Retry to reload a consistent snapshot.');
+          } else {
+            setError(e.response?.data?.detail?.message || e.response?.data?.detail || e.message);
+          }
           if (e.response?.status === 404) {
             setId('');
           }

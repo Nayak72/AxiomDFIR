@@ -1136,6 +1136,7 @@ def _timeline_rows(cid):
 @app.get('/api/cases/{cid}/workspace')
 def workspace(cid: str):
     """Consolidated single-snapshot endpoint using bounded consistency check without mutating verification timestamps."""
+    consistent = False
     for _ in range(2):
         cobj = getcase(cid)
         ev = _list_evidence_raw(cid, include_inactive=True)
@@ -1155,7 +1156,14 @@ def workspace(cid: str):
             and [(e['id'], e['sha256'], e['integrity_status']) for e in ev_check]
             == [(e['id'], e['sha256'], e['integrity_status']) for e in active_ev]
         ):
+            consistent = True
             break
+    if not consistent:
+        fail(
+            'Case state changed concurrently while assembling the workspace snapshot. Retry loading the workspace.',
+            status=409,
+            code='WORKSPACE_SNAPSHOT_CONFLICT',
+        )
     return {
         'case': cobj,
         'case_ref': _case_display_ref(cobj),
@@ -1613,9 +1621,32 @@ def review(cid: str, body: ReviewIn):
     if body.supporting_evidence_ids and not set(body.supporting_evidence_ids) <= relevant_ids:
         fail('Supporting evidence must be relevant to the current case scope')
 
-    disagree = body.conclusion != 'inconclusive' and body.conclusion != result['leading_hypothesis']
-    if disagree and not body.disagreement_justification.strip():
-        fail('Explain any disagreement with the model')
+    selected_support = result['posterior'].get(body.conclusion) if body.conclusion in HYPOTHESES else None
+    threshold = RULES['support_threshold']
+    model_lead = result['leading_hypothesis']
+    model_lead_support = result['posterior'].get(model_lead) if model_lead else max(result['posterior'].values())
+    model_supported = bool(
+        body.conclusion != 'inconclusive'
+        and body.conclusion == model_lead
+        and selected_support is not None
+        and selected_support >= threshold
+        and result['status'] in ('READY_FOR_REVIEW', 'QUALIFIED_REVIEW_READY')
+    )
+    disagree = body.conclusion != 'inconclusive' and not model_supported
+    if disagree:
+        just = body.disagreement_justification.strip()
+        if not just:
+            fail('Explain any disagreement with the model')
+        if len(just) < 15 or len(just.split()) < 3:
+            fail('Manual disagreement justification must explain the alternative interpretation (at least 3 words / 15 characters)')
+        observed_relevant_ids = {
+            eid
+            for f in result['findings']
+            if f.get('status') == 'observed'
+            for eid in f.get('evidence_ids', [])
+        }
+        if observed_relevant_ids and not (set(body.supporting_evidence_ids) & observed_relevant_ids):
+            fail('Manual investigator disagreement must reference relevant verified evidence from an observed finding')
 
     active_contradictions = [m for m in result['matrix'] if m['contradiction']]
     contradiction_by_obs = {m['observation_id']: m for m in active_contradictions}
@@ -1686,8 +1717,32 @@ def review(cid: str, body: ReviewIn):
                     f"Supported conclusion requires resolving all active contradictions with supporting evidence and explanation (pending/unresolved: {', '.join(unresolved)}). Record an inconclusive review or resolve each contradiction."
                 )
 
+    if body.conclusion == 'inconclusive':
+        conclusion_basis = 'inconclusive'
+        interpretation_limitations = 'Recorded as inconclusive pending stronger corroboration or resolved contradictions.'
+    elif model_supported:
+        conclusion_basis = 'model_supported'
+        interpretation_limitations = 'Illustrative Bayesian support only; model support is not legal proof or proof of intent.'
+    else:
+        conclusion_basis = 'manual_investigator_interpretation'
+        lead_text = (model_lead or 'no single leader').replace('_', ' ')
+        interpretation_limitations = (
+            f"Manual investigator interpretation ({body.conclusion.replace('_', ' ')} has "
+            f"{(selected_support or 0) * 100:.2f}% model support, below the {threshold * 100:.0f}% threshold; "
+            f"leading model hypothesis is {lead_text} at {(model_lead_support or 0) * 100:.2f}%). "
+            "Model posterior probabilities remain unchanged; this manual conclusion is not model-supported."
+        )
+
     record = {
         'conclusion': body.conclusion,
+        'conclusion_basis': conclusion_basis,
+        'model_supported': model_supported,
+        'investigator_disagreement': conclusion_basis == 'manual_investigator_interpretation',
+        'selected_hypothesis_support': selected_support,
+        'support_threshold': threshold,
+        'model_leading_hypothesis': model_lead,
+        'model_leading_support': model_lead_support,
+        'interpretation_limitations': interpretation_limitations,
         'notes': body.notes,
         'disagreement_justification': body.disagreement_justification,
         'contradiction_acknowledgment': body.contradiction_acknowledgment,
@@ -1731,35 +1786,85 @@ def response(cid: str, body: ResponseIn):
     finding_refs = [f"{f['finding_id']} ({f['rule_id']})" for f in result['findings'] if f['status'] == 'observed']
     related_finding_summary = ', '.join(finding_refs) or 'No informative source findings'
 
-    if lead == 'authorized_backup' and review_ready:
-        containment_action = 'Verify backup authorization and job scope before taking disruptive host or account containment.'
-        containment_reason = 'Current findings favor an authorized backup; disproportionate containment could disrupt legitimate operations.'
-        further_action = 'Confirm authorization reference with operations owner and verify destination/volume match the approved schedule.'
-    elif review_ready and lead == 'account_compromise':
-        containment_action = 'Plan authorized session revocation and credential reset for the affected account while preserving authentication logs.'
-        containment_reason = 'Findings favor account compromise; limiting active access reduces risk of continued unauthorized activity.'
-        further_action = 'Preserve authentication and session records; inspect source IPs and pivot indicators across hosts.'
-    elif review_ready and lead == 'insider_misuse':
-        containment_action = 'Coordinate proportionate access review with authorized security and HR/legal stakeholders; avoid unsupported accusations.'
-        containment_reason = 'Findings suggest unusual sensitive file access under known credentials requiring formal human review.'
-        further_action = 'Preserve file-activity logs, access baselines, and corroborating host artifacts.'
+    if body.ongoing_harm:
+        immediate_action = 'Execute essential authorized containment immediately to stop ongoing harm without delaying for extended verification.'
+        immediate_reason = 'Ongoing harmful activity takes strict precedence over hypothesis-specific containment delays.'
+        preservation_action = (
+            'Preserve accessible volatile memory/network state and verify SHA-256 hashes in parallel where safe, without delaying essential containment.'
+            if body.volatile_evidence_available
+            else 'Capture accessible logs and verify SHA-256 hashes in parallel where safe, without delaying essential containment.'
+        )
+        preservation_reason = (
+            'Volatile state may be lost during emergency containment; capture safely in parallel without obstructing urgent mitigation.'
+            if body.volatile_evidence_available
+            else 'Parallel hash verification preserves evidentiary integrity while urgent containment proceeds.'
+        )
+        if lead == 'authorized_backup' and review_ready:
+            containment_action = 'Apply essential authorized containment immediately without delaying for backup verification; review backup job authorization concurrently.'
+            containment_reason = 'Ongoing harm overrides standard backup-verification containment holds; execute essential containment first.'
+            further_action = 'Perform backup authorization and schedule verification with the operations owner in parallel without delaying containment.'
+        elif review_ready and lead == 'account_compromise':
+            containment_action = 'Execute authorized session revocation, token invalidation, and credential reset immediately to stop active unauthorized access.'
+            containment_reason = 'Ongoing harm alongside compromise indicators requires immediate authorized containment.'
+            further_action = 'Preserve authentication and network session logs in parallel and trace source IPs across hosts.'
+        elif review_ready and lead == 'insider_misuse':
+            containment_action = 'Apply immediate authorized access restriction on the affected account/resources to halt ongoing unauthorized activity.'
+            containment_reason = 'Ongoing harm requires immediate authorized restriction while maintaining objective audit records.'
+            further_action = 'Preserve file-activity logs and access baselines in parallel for formal security and HR/legal review.'
+        else:
+            containment_action = 'Apply immediate authorized host or session isolation to stop ongoing harm while preserving accessible evidence in parallel.'
+            containment_reason = 'Ongoing harm requires immediate essential containment even when forensic attribution remains inconclusive.'
+            further_action = 'Preserve accessible authentication, file, and network artifacts concurrently and resolve remaining gaps after containment.'
+        eradication_action = 'Once essential containment halts active harm and root cause is reviewed, document authorized remediation steps cleanly.'
+        eradication_reason = 'Separates urgent harm-stopping containment from post-incident configuration changes.'
+        recovery_action = 'Verify containment effectiveness, restore authorized operations carefully, and archive the reviewed forensic report.'
+        recovery_reason = 'Confirms safe recovery after emergency containment while retaining complete audit documentation.'
     else:
-        containment_action = 'Avoid disruptive account or host actions until inconclusive or contradictory findings are resolved, unless ongoing harm requires immediate intervention.'
-        containment_reason = 'Current investigation remains inconclusive or pending corroboration.'
-        further_action = 'Acquire missing or unexamined evidence and review contradictory findings before drawing attribution.'
+        immediate_action = 'Assess incident urgency and obtain authorization before executing containment changes.'
+        immediate_reason = 'No ongoing harm was flagged; containment should remain proportionate and authorized.'
+        preservation_action = (
+            'Preserve volatile memory/network state and verify SHA-256 hashes of acquired logs.'
+            if body.volatile_evidence_available
+            else 'Verify integrity of collected artifacts and maintain documented custody records.'
+        )
+        preservation_reason = (
+            'Volatile artifacts can be lost on reboot or session expiry.'
+            if body.volatile_evidence_available
+            else 'Integrity verification ensures observed findings remain reproducible.'
+        )
+        if lead == 'authorized_backup' and review_ready:
+            containment_action = 'Verify backup authorization and job scope before taking disruptive host or account containment.'
+            containment_reason = 'Current findings favor an authorized backup with no ongoing harm; disproportionate containment could disrupt legitimate operations.'
+            further_action = 'Confirm authorization reference with operations owner and verify destination/volume match the approved schedule.'
+        elif review_ready and lead == 'account_compromise':
+            containment_action = 'Plan authorized session revocation and credential reset for the affected account while preserving authentication logs.'
+            containment_reason = 'Findings favor account compromise; proportionate access controls reduce risk of continued unauthorized activity.'
+            further_action = 'Preserve authentication and session records; inspect source IPs and pivot indicators across hosts.'
+        elif review_ready and lead == 'insider_misuse':
+            containment_action = 'Coordinate proportionate access review with authorized security and HR/legal stakeholders; avoid unsupported accusations.'
+            containment_reason = 'Findings suggest unusual sensitive file access under known credentials requiring formal human review.'
+            further_action = 'Preserve file-activity logs, access baselines, and corroborating host artifacts.'
+        else:
+            containment_action = 'Avoid disruptive account or host actions until inconclusive or contradictory findings are resolved, unless ongoing harm requires immediate intervention.'
+            containment_reason = 'Current investigation remains inconclusive or pending corroboration.'
+            further_action = 'Acquire missing or unexamined evidence and review contradictory findings before drawing attribution.'
+        eradication_action = 'After authorized review confirms root cause, document remediation steps before applying configuration changes.'
+        eradication_reason = 'Premature remediation without documented cause can erase root-cause artifacts.'
+        recovery_action = 'Verify normal operations with authorized stakeholders and archive the final reviewed forensic report.'
+        recovery_reason = 'Confirms safe operational recovery and preserves audit documentation.'
 
     details = [
         {
             'category': 'Immediate priority',
-            'action': 'Stop ongoing harm through authorized containment immediately; collect accessible volatile evidence in parallel.' if body.ongoing_harm else 'Assess incident urgency and obtain authorization before executing containment changes.',
-            'reason': 'Active ongoing harm takes precedence over prolonged evidence preservation.' if body.ongoing_harm else 'No ongoing harm was flagged; containment should remain proportionate and authorized.',
+            'action': immediate_action,
+            'reason': immediate_reason,
             'related_finding': related_finding_summary,
             'evidence_impact': 'Containment actions may terminate active sessions or alter volatile memory/network state.',
         },
         {
             'category': 'Evidence preservation',
-            'action': 'Preserve volatile memory/network state and verify SHA-256 hashes of acquired logs.' if body.volatile_evidence_available else 'Verify integrity of collected artifacts and maintain documented custody records.',
-            'reason': 'Volatile artifacts can be lost on reboot or session expiry.' if body.volatile_evidence_available else 'Integrity verification ensures observed findings remain reproducible.',
+            'action': preservation_action,
+            'reason': preservation_reason,
             'related_finding': related_finding_summary,
             'evidence_impact': 'Read-only collection preserves originals; avoid modifying source files in place.',
         },
@@ -1779,15 +1884,15 @@ def response(cid: str, body: ResponseIn):
         },
         {
             'category': 'Eradication guidance',
-            'action': 'After authorized review confirms root cause, document remediation steps before applying configuration changes.',
-            'reason': 'Premature remediation without documented cause can erase root-cause artifacts.',
+            'action': eradication_action,
+            'reason': eradication_reason,
             'related_finding': related_finding_summary,
             'evidence_impact': 'Configuration changes alter system baseline state; record timestamps carefully.',
         },
         {
             'category': 'Recovery verification',
-            'action': 'Verify normal operations with authorized stakeholders and archive the final reviewed forensic report.',
-            'reason': 'Confirms safe operational recovery and preserves audit documentation.',
+            'action': recovery_action,
+            'reason': recovery_reason,
             'related_finding': related_finding_summary,
             'evidence_impact': 'Retain verified evidence packages and custody logs after closure.',
         },

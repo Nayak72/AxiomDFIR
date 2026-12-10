@@ -330,7 +330,18 @@ def _executive_narrative(case, result, evidence, ev_map) -> list[str]:
 
     if review:
         fresh_note = 'current' if review.get('fresh', True) else 'outdated due to subsequent case changes'
-        paras.append(f"Investigator review status ({fresh_note}): {pretty(review.get('conclusion'))}.")
+        basis = review.get('conclusion_basis')
+        if basis == 'manual_investigator_interpretation':
+            sel_sup = review.get('selected_hypothesis_support')
+            sup_str = f" ({sel_sup * 100:.2f}% model support)" if sel_sup is not None else ''
+            paras.append(
+                f"Investigator review status ({fresh_note}): recorded as a manual investigator interpretation "
+                f"({pretty(review.get('conclusion'))}{sup_str}), which disagrees with the Bayesian model and is NOT model-supported."
+            )
+        elif basis == 'model_supported':
+            paras.append(f"Investigator review status ({fresh_note}): model-supported {pretty(review.get('conclusion'))}.")
+        else:
+            paras.append(f"Investigator review status ({fresh_note}): {pretty(review.get('conclusion'))}.")
     else:
         paras.append('No investigator-reviewed conclusion has been recorded yet; this report reflects preliminary model state.')
 
@@ -347,13 +358,17 @@ def make_report(case, result, evidence, timeline, history, custody, generated_at
     case_ref = _case_ref(case)
     ev_map = _ev_display_map(evidence)
     review = case.get('review')
-    review_state = (
-        'Reviewed (current)'
-        if review and review.get('fresh', True)
-        else 'Draft — review outdated'
-        if review
-        else 'Draft — not reviewed'
-    )
+    if review and review.get('fresh', True):
+        if review.get('conclusion_basis') == 'manual_investigator_interpretation':
+            review_state = 'Manual disagreement (current)'
+        elif review.get('conclusion_basis') == 'model_supported':
+            review_state = 'Reviewed (model-supported)'
+        else:
+            review_state = 'Reviewed (current)'
+    elif review:
+        review_state = 'Draft — review outdated'
+    else:
+        review_state = 'Draft — not reviewed'
     synthetic_label = 'SYNTHETIC LABORATORY DATA' if case.get('scenario') or case.get('case_metadata', {}).get('synthetic') else 'LOCAL CASE RECORD'
     model_ver = result.get('model_version', '1.0.0')
 
@@ -372,7 +387,7 @@ def make_report(case, result, evidence, timeline, history, custody, generated_at
         canvas.setStrokeColor(BORDER)
         canvas.line(18 * mm, A4[1] - 16 * mm, 192 * mm, A4[1] - 16 * mm)
         canvas.setFillColor(MUTED)
-        canvas.setFont('Helvetica', 8)
+        canvas.setFont('Helvetica', 7.5)
         canvas.drawString(18 * mm, A4[1] - 13.5 * mm, f'AxiomDFIR | {case_ref} | {review_state}')
         canvas.drawRightString(192 * mm, A4[1] - 13.5 * mm, f'{synthetic_label} | Model v{model_ver}')
 
@@ -583,10 +598,26 @@ def make_report(case, result, evidence, timeline, history, custody, generated_at
     if detailed:
         story.append(p('13. Investigator-Reviewed Conclusion', 'Heading'))
     if review:
+        basis = review.get('conclusion_basis') or ('inconclusive' if review.get('conclusion') == 'inconclusive' else 'model_supported')
+        basis_label = (
+            'Manual Investigator Interpretation (Disagrees with Model — Not Model-Supported)'
+            if basis == 'manual_investigator_interpretation'
+            else 'Model-Supported Investigator Finding'
+            if basis == 'model_supported'
+            else 'Inconclusive Finding'
+        )
         story.append(p(f"Conclusion: {pretty(review.get('conclusion'))} ({'current' if review.get('fresh', True) else 'outdated'}). Reviewed at: {review.get('timestamp')} (assessment rev {review.get('assessment_revision', 'n/a')})."))
+        story.append(p(f"Conclusion Basis: {basis_label}"))
+        if review.get('selected_hypothesis_support') is not None:
+            sel_pct = review['selected_hypothesis_support'] * 100
+            lead_name = pretty(review.get('model_leading_hypothesis') or 'none')
+            lead_pct = (review.get('model_leading_support') or 0) * 100
+            story.append(p(f"Model Support Comparison: Selected hypothesis {sel_pct:.2f}% vs leading model hypothesis {lead_name} ({lead_pct:.2f}%)."))
         story.append(p(f"Investigator Notes: {review.get('notes') or 'None'}"))
         if review.get('disagreement_justification'):
             story.append(p(f"Model Disagreement Justification: {review['disagreement_justification']}"))
+        if review.get('interpretation_limitations'):
+            story.append(p(f"Interpretation Limitations: {review['interpretation_limitations']}"))
         if review.get('supporting_evidence_ids'):
             story.append(p(f"Supporting Evidence: {', '.join(ev_map.get(eid, eid) for eid in review['supporting_evidence_ids'])}"))
         for disp in review.get('contradiction_dispositions', []):

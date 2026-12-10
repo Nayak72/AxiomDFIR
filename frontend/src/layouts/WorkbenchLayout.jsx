@@ -229,9 +229,14 @@ export function WorkbenchLayout({ children }) {
           {error && (
             <div className="notice-bar danger" style={{ margin: '10px 18px 0' }} role="alert">
               <span>{error}</span>
-              <button type="button" className="btn btn-ghost btn-sm" aria-label="Dismiss error" onClick={() => setError('')}>
-                ×
-              </button>
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={refresh}>
+                  Retry
+                </button>
+                <button type="button" className="btn btn-ghost btn-sm" aria-label="Dismiss error" onClick={() => setError('')}>
+                  ×
+                </button>
+              </div>
             </div>
           )}
 

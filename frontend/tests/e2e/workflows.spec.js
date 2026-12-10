@@ -118,7 +118,43 @@ test('authorized backup qualified contradiction review workflow in browser', asy
   const supGroup = page.locator('fieldset', { hasText: 'Supporting verified evidence' });
   await supGroup.getByRole('checkbox').last().check();
   await page.getByRole('button', { name: 'Record reviewed finding' }).click();
-  await expect(page.getByText(/Reviewed\s*:\s*authorized backup/i)).toBeVisible();
+  await expect(page.getByText(/Model-supported review\s*:\s*authorized backup/i)).toBeVisible();
+});
+
+test('review draft preserves unsaved notes and requires acknowledging assessment revision changes', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto('/');
+  await page.getByLabel('Controlled scenario').selectOption('contradictory_evidence');
+  await page.getByRole('button', { name: 'Load scenario' }).click();
+  await expect(page.getByRole('heading', { name: 'Demo: Contradictory Evidence' })).toBeVisible();
+  const caseUrl = await page.evaluate(() => localStorage.getItem('axiom-case'));
+
+  // Begin editing a review draft on initial revision (capturing rev A)
+  await page.getByRole('link', { name: 'Response & Report' }).click();
+  await page.getByRole('tab', { name: 'Findings Review' }).click();
+  await page.getByLabel('Review notes', { exact: true }).fill('Draft notes started before auth release.');
+
+  // Acquire authentication behind the scenes -> backend assessment_revision advances while draft stays open
+  await page.evaluate(async (cid) => {
+    await fetch(`http://127.0.0.1:8101/api/demo/${cid}/release-evidence`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source_type: 'authentication' }),
+    });
+  }, caseUrl);
+
+  // Trigger a refresh via toolbar Retry/Verify integrity or manual reload -> instead call Verify all / verify in same SPA session
+  await page.getByRole('button', { name: 'Verify integrity' }).click();
+  await expect(page.getByText('Draft outdated')).toBeVisible();
+  await expect(page.getByText(/Underlying findings changed while editing/i)).toBeVisible();
+  // Unsaved draft notes must remain intact!
+  await expect(page.getByRole('textbox', { name: 'Review notes' })).toHaveValue('Draft notes started before auth release.');
+  // Submitting is blocked until investigator explicitly acknowledges updated findings
+  await expect(page.getByRole('button', { name: 'Record reviewed finding' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Acknowledge updated findings' }).click();
+  await expect(page.getByRole('button', { name: 'Record reviewed finding' })).toBeEnabled();
+  await page.getByRole('button', { name: 'Record reviewed finding' }).click();
+  await expect(page.getByText(/Reviewed\s*:\s*inconclusive/i)).toBeVisible();
 });
 
 test('case creation, manual upload, switching, saved response restoration, and refresh', async ({ page }) => {
@@ -183,6 +219,6 @@ test('unavailable backend shows a recoverable error', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByText('Network Error')).toBeVisible();
   await expect(page.getByRole('status').filter({ hasText: 'Backend unavailable' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Retry' }).first()).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Case Overview' })).toBeVisible();
 });
