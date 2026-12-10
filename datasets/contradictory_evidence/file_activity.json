@@ -1,6 +1,18 @@
 [
   {
     "event_id": "F0",
+    "timestamp": "2026-11-29T09:05:00Z",
+    "username": "employee01",
+    "hostname": "PC01",
+    "file_name": "daily_summary.txt",
+    "operation": "read",
+    "sensitive": "false",
+    "access_type": "interactive",
+    "expected_activity": "true",
+    "session_id": "S-101"
+  },
+  {
+    "event_id": "F1",
     "timestamp": "2026-11-29T09:08:00Z",
     "username": "backup01",
     "hostname": "PC01",
@@ -9,21 +21,8 @@
     "access_type": "service",
     "job_id": "JOB01",
     "authorization_reference": "AUTH-123",
-    "job_status": "success",
-    "destination_ip": "198.51.100.20"
-  },
-  {
-    "event_id": "F1",
-    "timestamp": "2026-11-29T09:09:00Z",
-    "username": "backup01",
-    "hostname": "PC01",
-    "file_name": "records.csv",
-    "operation": "backup_started",
-    "access_type": "service",
-    "job_id": "JOB01",
-    "authorization_reference": "AUTH-123",
-    "job_status": "success",
-    "destination_ip": "198.51.100.20"
+    "destination_ip": "198.51.100.20",
+    "bytes_transferred": 120000000
   },
   {
     "event_id": "F2",
@@ -31,16 +30,15 @@
     "username": "backup01",
     "hostname": "PC01",
     "file_name": "records.csv",
-    "operation": "backup_started",
+    "operation": "read",
     "access_type": "service",
     "job_id": "JOB01",
     "authorization_reference": "AUTH-123",
-    "job_status": "success",
     "destination_ip": "198.51.100.20"
   },
   {
     "event_id": "F3",
-    "timestamp": "2026-11-29T09:11:00Z",
+    "timestamp": "2026-11-29T09:11:30Z",
     "username": "backup01",
     "hostname": "PC01",
     "file_name": "records.csv",
@@ -49,6 +47,58 @@
     "job_id": "JOB01",
     "authorization_reference": "AUTH-123",
     "job_status": "success",
-    "destination_ip": "198.51.100.20"
+    "destination_ip": "198.51.100.20",
+    "bytes_transferred": 120000000
+  },
+  {
+    "event_id": "F4",
+    "timestamp": "2026-11-29T09:14:00Z",
+    "username": "backup01",
+    "hostname": "PC02",
+    "file_name": "hr_archive.tar",
+    "operation": "backup_started",
+    "access_type": "service",
+    "job_id": "JOB99",
+    "authorization_reference": "AUTH-999",
+    "destination_ip": "203.0.113.99",
+    "bytes_transferred": 2500000
+  },
+  {
+    "event_id": "F5",
+    "timestamp": "2026-11-29T09:15:10Z",
+    "username": "backup01",
+    "hostname": "PC02",
+    "file_name": "hr_archive.tar",
+    "operation": "backup_completed",
+    "access_type": "service",
+    "job_id": "JOB99",
+    "authorization_reference": "AUTH-999",
+    "job_status": "success",
+    "destination_ip": "203.0.113.99",
+    "bytes_transferred": 2500000
+  },
+  {
+    "event_id": "F6",
+    "timestamp": "2026-11-29T09:16:00Z",
+    "username": "intern03",
+    "hostname": "PC02",
+    "file_name": "handbook.pdf",
+    "operation": "read",
+    "sensitive": "false",
+    "access_type": "interactive",
+    "expected_activity": "true",
+    "session_id": "S-204"
+  },
+  {
+    "event_id": "F7",
+    "timestamp": "2026-11-29T07:20:00Z",
+    "username": "employee01",
+    "hostname": "PC01",
+    "file_name": "daily_summary.txt",
+    "operation": "open",
+    "sensitive": "false",
+    "access_type": "interactive",
+    "expected_activity": "true",
+    "session_id": "S-090"
   }
 ]

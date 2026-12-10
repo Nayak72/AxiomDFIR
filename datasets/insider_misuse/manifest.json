@@ -1,9 +1,24 @@
 {
   "scenario_id": "insider_misuse",
   "display_name": "Insider Misuse",
+  "description": "Synthetic insider-risk scenario showing known-source logins combined with unexpected sensitive interactive file reads.",
   "synthetic": true,
   "initial_source": "network",
+  "default_scope": {
+    "target_hostname": "PC01",
+    "account": "employee01",
+    "destination_ip": "198.51.100.20",
+    "start_time": "2026-11-29T08:55:00Z",
+    "end_time": "2026-11-29T09:35:00Z"
+  },
+  "default_investigator": "M. Chen (Lab)",
+  "default_severity": "medium",
   "available_sources": {
+    "network": true,
+    "authentication": true,
+    "file_activity": true
+  },
+  "source_authorization": {
     "network": true,
     "authentication": true,
     "file_activity": true
@@ -12,5 +27,6 @@
     "network": 4,
     "authentication": 3,
     "file_activity": 5
-  }
+  },
+  "baseline_notes": "Tests differentiation between unfamiliar external login and known-credential sensitive access."
 }

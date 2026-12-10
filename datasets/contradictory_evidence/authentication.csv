@@ -1,5 +1,9 @@
-event_id,timestamp,username,hostname,source_ip,status,source_known
-A0,2026-11-29T09:00:00Z,employee01,PC01,192.0.2.10,success,false
-A1,2026-11-29T09:01:00Z,employee01,PC01,192.0.2.10,success,false
-A2,2026-11-29T09:02:00Z,employee01,PC01,192.0.2.10,success,false
-A3,2026-11-29T09:03:00Z,employee01,PC01,192.0.2.10,success,false
+event_id,timestamp,username,hostname,source_ip,status,source_known,session_id
+A0,2026-11-29T09:00:00Z,employee01,PC01,192.0.2.77,success,false,S-101
+A1,2026-11-29T09:01:00Z,employee01,PC01,192.0.2.77,logout,false,S-101
+A2,2026-11-29T09:03:00Z,employee01,PC01,192.0.2.77,logout,false,S-101
+A3,2026-11-29T09:25:00Z,employee01,PC01,192.0.2.77,logout,false,S-101
+A4,2026-11-29T09:05:00Z,intern03,PC02,192.0.2.25,success,true,S-204
+A5,2026-11-29T09:07:00Z,admin02,SRV-APP01,192.0.2.55,success,true,S-301
+A6,2026-11-29T09:11:00Z,intern03,PC01,192.0.2.25,success,true,S-205
+A7,2026-11-29T07:15:00Z,employee01,PC01,192.0.2.10,success,true,S-090

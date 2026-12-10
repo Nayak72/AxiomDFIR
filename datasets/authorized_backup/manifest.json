@@ -1,9 +1,24 @@
 {
   "scenario_id": "authorized_backup",
   "display_name": "Authorized Backup",
+  "description": "Synthetic legitimate backup scenario where contextual service backup records explain an unexpected outbound alert.",
   "synthetic": true,
   "initial_source": "network",
+  "default_scope": {
+    "target_hostname": "PC01",
+    "account": "employee01",
+    "destination_ip": "198.51.100.20",
+    "start_time": "2026-11-29T08:55:00Z",
+    "end_time": "2026-11-29T09:35:00Z"
+  },
+  "default_investigator": "S. Patel (Lab)",
+  "default_severity": "low",
   "available_sources": {
+    "network": true,
+    "authentication": true,
+    "file_activity": true
+  },
+  "source_authorization": {
     "network": true,
     "authentication": true,
     "file_activity": true
@@ -12,5 +27,6 @@
     "network": 4,
     "authentication": 3,
     "file_activity": 5
-  }
+  },
+  "baseline_notes": "Demonstrates contextual correlation of backup01 JOB01 and qualified contradiction review."
 }

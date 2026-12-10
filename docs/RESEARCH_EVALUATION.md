@@ -19,3 +19,14 @@ The preserved original baseline remains in `research_results.json`. The reproduc
 `research_results_expanded.json` records the default run on the 10–12-record fixtures; `research_results_v2.json` and `research_results.json` preserve earlier output. The Research Lab can select cases, original or expanded fixtures, support and risk thresholds, ranking mode and modeled costs; it exports the run configuration and results as JSON or its per-case table as CSV. The expanded default run examines 13 sources for exhaustive, 13 for static, 11 for adaptive V1, and 13 for adaptive V2. V1 has one incorrect supported conclusion after stopping before a contradictory source; V2 is inconclusive on that case after acquiring it. These results are synthetic and are not evidence of generalizable forensic accuracy.
 
 The missed-contradiction metric is an evaluation-only audit of available but uncollected fixture observations after a strategy stops. It compares their modeled effect with the early leading hypothesis and does not feed those observations back into the acquisition policy. It cannot detect evidence absent from the fixtures or independently establish what happened.
+
+## V2.1 revised evaluation & consistency
+
+In V2.1, `research()` invokes the exact same `classify_event_relevance()` and `observations()` / `evaluate_rules()` pipeline used in live investigations. On the expanded 20–24 record synthetic scenarios (which include explicit baseline flags and RFC 5737 background records), the baseline metrics remain:
+
+- **Exhaustive**: 13 sources, 52 modeled minutes, 2/5 correct, 0/5 incorrect, 3/5 inconclusive (`0` premature stops).
+- **Static**: 13 sources, 52 modeled minutes, 2/5 correct, 0/5 incorrect, 3/5 inconclusive (`0` premature stops).
+- **Adaptive V1**: 11 sources, 42 modeled minutes, 2/5 correct, 1/5 incorrect, 2/5 inconclusive (`1` premature stop, `1` unexamined contradiction).
+- **Adaptive V2**: 13 sources, 52 modeled minutes, 2/5 correct, 0/5 incorrect, 3/5 inconclusive (`0` premature stops).
+
+Note on `datasets_original`: Because `datasets_original` (preserved untouched for historical V1 reference) omits `expected_activity` on interactive file reads, V2.1's honest three-state baseline reasoning classifies those omitted baselines as `unknown` rather than treating missing context as suspicious. Additional experimental parameter variations are exposed via `/api/research/variations`.

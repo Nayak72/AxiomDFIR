@@ -21,3 +21,8 @@ def init():
   columns={row['name'] for row in c.execute('PRAGMA table_info(evidence)')}
   if 'current_sha256' not in columns: c.execute('ALTER TABLE evidence ADD COLUMN current_sha256 TEXT')
   if 'verified_at' not in columns: c.execute('ALTER TABLE evidence ADD COLUMN verified_at TEXT')
+  if 'replaces_evidence_id' not in columns: c.execute('ALTER TABLE evidence ADD COLUMN replaces_evidence_id TEXT')
+  if 'is_active' not in columns: c.execute('ALTER TABLE evidence ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1')
+  if 'recovery_method' not in columns: c.execute('ALTER TABLE evidence ADD COLUMN recovery_method TEXT')
+  if 'recovered_by' not in columns: c.execute('ALTER TABLE evidence ADD COLUMN recovered_by TEXT')
+  c.execute('CREATE INDEX IF NOT EXISTS idx_evidence_case_sha ON evidence(case_id, sha256, is_active)')

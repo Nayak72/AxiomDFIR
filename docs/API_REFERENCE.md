@@ -1,9 +1,17 @@
 # API reference
 
-The running FastAPI application generates the authoritative endpoint schema at `/docs` and `/openapi.json`. The API exposes `/api/health`, case creation and summaries, evidence upload/verification/custody/events, timeline and graph, investigation/history/source settings/review, response and PDF report, demo scenarios/load/release/reset/hash comparison, and `/api/research/compare`. Evidence upload is multipart; other mutations use JSON. This is an unauthenticated localhost-only laboratory application.
+The running FastAPI application generates the authoritative endpoint schema at `/docs` and `/openapi.json`. Key endpoints include:
 
-Request validation failures return HTTP 422 with `detail.code` set to `VALIDATION_ERROR`, a message, and a list of field locations and errors. This changes the default FastAPI validation error shape; existing clients that parsed its list must adapt. The timeline endpoint continues to return incident events; the UI merges labeled application activity from custody, history and case metadata and applies incident-specific filters only to incident events.
+- `GET /api/health`: Backend status and model version (`1.0.0`).
+- `GET /api/cases`, `POST /api/cases`, `GET /api/cases/{cid}`, `PATCH /api/cases/{cid}`: Case listing, creation, metadata/scope/severity updates.
+- `GET /api/cases/{cid}/workspace`: Consolidated consistent snapshot (`case`, `case_ref`, `evidence`, `source_states`, `timeline`, `investigation`, `history`, `review`, `response`, `workspace_revision`, `assessment_revision`, `integrity_summary`) without mutating verification timestamps.
+- `GET /api/cases/{cid}/evidence`, `POST /api/cases/{cid}/evidence`, `GET /api/evidence/{eid}`, `POST /api/evidence/{eid}/verify`, `POST /api/evidence/{eid}/recover`, `POST /api/cases/{cid}/verify`: Evidence registration, authorization/availability checks, checkpoint integrity verification, and atomic recovery of invalid/missing copies.
+- `GET /api/cases/{cid}/timeline`, `GET /api/cases/{cid}/graph`: Three-level relevance-classified forensic timeline and source-backed entity relationship graph.
+- `POST /api/cases/{cid}/investigate`, `GET /api/cases/{cid}/investigation`, `GET /api/cases/{cid}/history`, `PATCH /api/cases/{cid}/sources`: Bayesian evaluation, source ranking, and source configuration.
+- `POST /api/cases/{cid}/review`: Investigator conclusion with structured `contradiction_dispositions` and `assessment_revision` concurrency check (HTTP 409 on stale revision).
+- `POST /api/cases/{cid}/response`, `PATCH /api/cases/{cid}/response`, `GET /api/cases/{cid}/response`: Advisory-only response plan and checklist.
+- `GET /api/cases/{cid}/report`: Generates or serves snapshot-consistent Summary or Detailed PDFs (`X-Axiom-Snapshot-Id`, `X-Axiom-Assessment-Revision`).
+- `GET /api/demo/scenarios`, `POST /api/demo/load`, `POST /api/demo/{cid}/release-evidence`, `POST /api/demo/{cid}/reset`, `POST /api/demo/invalidation-demo`, `POST /api/demo/tamper-demo`, `POST /api/demo/tamper-check`: Controlled synthetic scenario and integrity demos.
+- `GET /api/research/variations`, `POST /api/research/compare`: Configurable four-strategy research comparison.
 
-The routes listed in the build prompt are present; `{cid}` and `{eid}` are path parameter names for case and evidence IDs, respectively. Timeline and evidence-event responses retain their original `details` and source references and also expose normalized `event_id`, `event_type`, `original_timestamp`, host, account, source/destination IP and a neutral description. `event_id` is the internal event UUID; the original record identifier remains in `details.event_id`.
-
-Case and evidence reads rehash stored bytes and can record an integrity transition and mark reviews or response plans outdated. Read checks with unchanged integrity do not add custody entries. A check is a point-in-time observation, not a lock against subsequent changes.
+Request validation failures return HTTP 422 with `detail.code` set to `VALIDATION_ERROR`. Routine GET reads do not rehash disk files or mutate `verified_at`; integrity checks occur at registration, explicit verification, investigation recalculation, review/response generation, and report generation.

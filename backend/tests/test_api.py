@@ -121,7 +121,8 @@ def test_reset_restores_demo_source_settings():
  restored=client.get(f'/api/cases/{cid}').json()
  assert restored['sources']['authentication']['available'] is True
  assert restored['sources']['authentication']['cost']==3
- assert restored['case_metadata'].get('scope',{})=={}
+ assert restored['case_metadata'].get('scope',{})==demo['case_metadata'].get('scope',{})
+ assert restored['case_metadata'].get('severity')==demo['case_metadata'].get('severity')
 
 def test_semantic_duplicate_preserves_both_source_references():
  cid=client.post('/api/cases',json={'name':'Duplicate test'}).json()['id']
@@ -293,32 +294,247 @@ def test_normalized_event_fields_preserve_original_details():
  eid=client.get(f'/api/cases/{cid}/evidence').json()[0]['id']
  assert all(e['event_type'] for e in client.get(f'/api/evidence/{eid}/events').json())
 
-def test_read_rechecks_modified_evidence_and_invalidates_state():
+def test_checkpoint_rechecks_modified_evidence_and_invalidates_state():
  from main import getev,path
  cid=client.post('/api/demo/load',json={'scenario_id':'account_compromise'}).json()['id']
  eid=client.get(f'/api/cases/{cid}/evidence').json()[0]['id']
  client.post(f'/api/cases/{cid}/review',json={'conclusion':'inconclusive','notes':'Initial review'})
  client.post(f'/api/cases/{cid}/response',json={})
+ verified_before=client.get(f'/api/evidence/{eid}').json()['verified_at']
  file=path(getev(eid)); file.write_bytes(file.read_bytes()+b'changed')
- result=client.get(f'/api/cases/{cid}/summary').json()
- assert result['investigation']['integrity_warning'] and not result['investigation']['observations']
- assert result['case']['review']['fresh'] is False and result['case']['response']['fresh'] is False
+ # Routine reads must not rehash or mutate verified_at
+ assert client.get(f'/api/evidence/{eid}').json()['verified_at']==verified_before
+ assert not client.get(f'/api/cases/{cid}/workspace').json()['investigation']['integrity_warning']
+ # Investigation checkpoint detects integrity failure and invalidates state
+ result=client.post(f'/api/cases/{cid}/investigate').json()
+ assert result['integrity_warning'] and not result['observations']
+ cobj=client.get(f'/api/cases/{cid}').json()
+ assert cobj['review']['fresh'] is False and cobj['response']['fresh'] is False
  assert all(not e['valid'] for e in client.get(f'/api/cases/{cid}/timeline').json())
  assert not client.get(f'/api/cases/{cid}/graph').json()['nodes']
  assert client.get(f'/api/evidence/{eid}').json()['integrity_status']=='HASH_MISMATCH'
  failures=[x for x in client.get(f'/api/evidence/{eid}/custody').json() if x['action']=='INTEGRITY_FAILED']
  assert len(failures)==1
 
-def test_read_detects_missing_then_restored_evidence():
+def test_checkpoint_detects_missing_then_restored_evidence():
  from main import getev,path
  cid=client.post('/api/demo/load',json={'scenario_id':'incomplete_evidence'}).json()['id']
  eid=client.get(f'/api/cases/{cid}/evidence').json()[0]['id']; file=path(getev(eid)); original=file.read_bytes()
  file.unlink()
- assert client.get(f'/api/cases/{cid}/investigation').json()['integrity_warning']
+ assert client.post(f'/api/cases/{cid}/investigate').json()['integrity_warning']
  assert client.get(f'/api/evidence/{eid}').json()['integrity_status']=='MISSING'
  file.write_bytes(original)
+ assert client.post(f'/api/cases/{cid}/verify').json()['integrity_changed'] is True
  result=client.get(f'/api/cases/{cid}/summary').json()
  assert not result['investigation']['integrity_warning']
  assert client.get(f'/api/evidence/{eid}').json()['integrity_status']=='VERIFIED'
  history=client.get(f'/api/evidence/{eid}/custody').json()
  assert len([r for r in history if r['action']=='INTEGRITY_FAILED'])==1
+
+def test_authorized_backup_qualified_contradiction_review():
+ cid=client.post('/api/demo/load',json={'scenario_id':'authorized_backup'}).json()['id']
+ for src in ('authentication','file_activity'):
+  assert client.post(f'/api/demo/{cid}/release-evidence',json={'source_type':src}).status_code==200
+ inv=client.get(f'/api/cases/{cid}/investigation').json()
+ assert inv['status']=='QUALIFIED_REVIEW_READY'
+ assert inv['contradiction_present'] is True
+ assert inv['posterior']['authorized_backup']>0.95
+ ev_list=client.get(f'/api/cases/{cid}/evidence').json()
+ net_ev=next(e for e in ev_list if e['source_type']=='network')
+ file_ev=next(e for e in ev_list if e['source_type']=='file_activity')
+ # Simple acknowledgment alone cannot resolve contradiction for supported conclusion
+ bad=client.post(f'/api/cases/{cid}/review',json={'conclusion':'authorized_backup','notes':'Looks like backup','contradiction_acknowledgment':'Transfer was backup','supporting_evidence_ids':[file_ev['id']],'assessment_revision':inv['assessment_revision']})
+ assert bad.status_code==400
+ # Reviewed-unresolved cannot finalize supported conclusion
+ bad_unres=client.post(f'/api/cases/{cid}/review',json={'conclusion':'authorized_backup','notes':'Still unresolved','supporting_evidence_ids':[file_ev['id']],'assessment_revision':inv['assessment_revision'],'contradiction_dispositions':[{'observation_id':'network:unexpected_network_transfer','status':'reviewed_unresolved','related_evidence_ids':[file_ev['id']],'explanation':'Checked'}]})
+ assert bad_unres.status_code==400
+ # Outdated assessment_revision rejected with 409
+ stale=client.post(f'/api/cases/{cid}/review',json={'conclusion':'authorized_backup','notes':'Stale','supporting_evidence_ids':[file_ev['id']],'assessment_revision':'deadbeef00000000'})
+ assert stale.status_code==409
+ # Valid explained_with_supporting_evidence passes and preserves posterior
+ ok=client.post(f'/api/cases/{cid}/review',json={'conclusion':'authorized_backup','notes':'Corroborated scheduled backup','supporting_evidence_ids':[file_ev['id'],net_ev['id']],'assessment_revision':inv['assessment_revision'],'contradiction_dispositions':[{'observation_id':'network:unexpected_network_transfer','status':'explained_with_supporting_evidence','related_evidence_ids':[file_ev['id'],net_ev['id']],'explanation':'Outbound flow matches JOB01 backup_completed record and AUTH-123 reference.'}]})
+ assert ok.status_code==200
+ rev=ok.json()
+ assert rev['conclusion']=='authorized_backup' and rev['fresh'] is True
+ assert rev['contradiction_dispositions'][0]['status']=='explained_with_supporting_evidence'
+ assert client.get(f'/api/cases/{cid}/investigation').json()['posterior']==inv['posterior']
+
+def test_unrelated_evidence_cannot_resolve_contradiction():
+ cid=client.post('/api/demo/load',json={'scenario_id':'authorized_backup'}).json()['id']
+ for src in ('authentication','file_activity'):
+  assert client.post(f'/api/demo/{cid}/release-evidence',json={'source_type':src}).status_code==200
+ # Scope down to exclude authentication or upload an unrelated background file
+ bg_csv=b'event_id,timestamp,username,hostname,file_name,operation\nBG1,2026-11-29T09:05:00Z,intern99,OTHER-PC,notes.txt,read\n'
+ meta={'source_type':'file_activity','source_description':'other host','collector':'analyst','acquisition_method':'export','acquired_at':'2026-11-29T10:00:00Z','authorized':'true','synthetic':'true'}
+ client.patch(f'/api/cases/{cid}',json={'scope':{'target_hostname':'PC01','account':'employee01'}})
+ bg_ev=client.post(f'/api/cases/{cid}/evidence',data=meta,files={'file':('bg.csv',bg_csv,'text/csv')}).json()
+ inv=client.get(f'/api/cases/{cid}/investigation').json()
+ bad=client.post(f'/api/cases/{cid}/review',json={'conclusion':'authorized_backup','notes':'Trying bg evidence','supporting_evidence_ids':[bg_ev['id']],'assessment_revision':inv['assessment_revision'],'contradiction_dispositions':[{'observation_id':'network:unexpected_network_transfer','status':'explained_with_supporting_evidence','related_evidence_ids':[bg_ev['id']],'explanation':'Unrelated host file'}]})
+ assert bad.status_code==400
+
+def test_atomic_evidence_recovery_and_stale_duplicate_check():
+ from main import getev,path
+ cid=client.post('/api/demo/load',json={'scenario_id':'account_compromise'}).json()['id']
+ other_cid=client.post('/api/cases',json={'name':'Other case'}).json()['id']
+ ev=client.get(f'/api/cases/{cid}/evidence').json()[0]
+ stored=path(getev(ev['id']))
+ original_bytes=stored.read_bytes()
+ # Delete stored bytes WITHOUT verifying first (DB still has stale VERIFIED)
+ stored.unlink()
+ meta={'source_type':'network','source_description':'re-export','collector':'analyst','acquisition_method':'backup export','acquired_at':'2026-11-29T10:00:00Z','authorized':'true','synthetic':'true'}
+ # Upload original trusted bytes -> must check disk, detect MISSING, offer recovery instead of duplicate
+ upload_resp=client.post(f'/api/cases/{cid}/evidence',data=meta,files={'file':('network.csv',original_bytes,'text/csv')}).json()
+ assert upload_resp.get('recovery_available') is True and upload_resp['integrity_status']=='MISSING'
+ # Cross-case and mismatched hash recovery must fail and preserve original
+ bad_hash=client.post(f'/api/evidence/{ev["id"]}/recover',data={'collector':'analyst','recovery_method':'re-acquire','acquired_at':'2026-11-29T10:00:00Z'},files={'file':('network.csv',original_bytes+b'\n','text/csv')})
+ assert bad_hash.status_code==400
+ assert client.get(f'/api/evidence/{ev["id"]}').json()['is_active'] is True
+ # Valid recovery creates new active copy, supersedes failed copy, preserves custody, no double-count
+ rec=client.post(f'/api/evidence/{ev["id"]}/recover',data={'collector':'analyst','recovery_method':'trusted backup vault','acquired_at':'2026-11-29T10:05:00Z'},files={'file':('network.csv',original_bytes,'text/csv')})
+ assert rec.status_code==200
+ new_ev=rec.json()['evidence']
+ assert new_ev['replaces_evidence_id']==ev['id'] and new_ev['is_active'] is True and new_ev['integrity_status']=='VERIFIED'
+ old_ev=client.get(f'/api/evidence/{ev["id"]}').json()
+ assert old_ev['is_active'] is False and old_ev['superseded_by']==new_ev['id']
+ assert any(c['action']=='SUPERSEDED_BY_RECOVERY' for c in client.get(f'/api/evidence/{ev["id"]}/custody').json())
+ assert any(c['action']=='RECOVERY_REGISTERED' for c in client.get(f'/api/evidence/{new_ev["id"]}/custody').json())
+ inv=client.get(f'/api/cases/{cid}/investigation').json()
+ assert not inv['integrity_warning'] and inv['historical_integrity_disclosed'] is True
+ # Second recovery after tampering the recovered copy also works
+ path(getev(new_ev['id'])).write_bytes(b'corrupted')
+ rec2=client.post(f'/api/evidence/{new_ev["id"]}/recover',data={'collector':'analyst','recovery_method':'second vault copy','acquired_at':'2026-11-29T10:10:00Z'},files={'file':('network.csv',original_bytes,'text/csv')})
+ assert rec2.status_code==200
+ active_list=[e for e in client.get(f'/api/cases/{cid}/evidence').json() if e['is_active']]
+ assert len(active_list)==1 and active_list[0]['id']==rec2.json()['evidence']['id']
+ assert len(client.get(f'/api/cases/{cid}/timeline').json())==len(original_bytes.splitlines())-1
+
+def test_manual_source_authorization_and_availability_consistency():
+ cid=client.post('/api/cases',json={'name':'Auth policy test'}).json()['id']
+ client.patch(f'/api/cases/{cid}/sources',json={'authentication':{'authorized':False,'available':True}})
+ auth_csv=b'event_id,timestamp,username,hostname,source_ip,status,source_known\nA1,2026-11-29T09:00:00Z,employee01,PC01,192.0.2.10,success,false\n'
+ meta={'source_type':'authentication','source_description':'auth','collector':'analyst','acquisition_method':'export','acquired_at':'2026-11-29T09:10:00Z','authorized':'true','synthetic':'true'}
+ # Frontend authorized=true must not bypass saved unauthorized case setting
+ assert client.post(f'/api/cases/{cid}/evidence',data=meta,files={'file':('auth.csv',auth_csv,'text/csv')}).status_code==400
+ # Authorize and mark unavailable -> requires explicit confirm_source_available
+ client.patch(f'/api/cases/{cid}/sources',json={'authentication':{'authorized':True,'available':False}})
+ assert client.post(f'/api/cases/{cid}/evidence',data=meta,files={'file':('auth.csv',auth_csv,'text/csv')}).status_code==400
+ ok=client.post(f'/api/cases/{cid}/evidence',data={**meta,'confirm_source_available':'true'},files={'file':('auth.csv',auth_csv,'text/csv')})
+ assert ok.status_code==200
+ # Marking source unavailable for future collection must NOT discard already verified evidence
+ client.patch(f'/api/cases/{cid}/sources',json={'authentication':{'available':False}})
+ inv=client.get(f'/api/cases/{cid}/investigation').json()
+ assert inv['observations']['authentication']=='unusual_authentication'
+
+def test_inconclusive_source_not_repeatedly_recommended_and_reads_non_mutating():
+ cid=client.post('/api/cases',json={'name':'Inconclusive source test'}).json()['id']
+ auth_csv=b'event_id,timestamp,username,hostname,source_ip,status\nA1,2026-11-29T09:00:00Z,employee01,PC01,192.0.2.10,success\n'
+ meta={'source_type':'authentication','source_description':'auth','collector':'analyst','acquisition_method':'export','acquired_at':'2026-11-29T09:10:00Z','authorized':'true','synthetic':'true'}
+ eid=client.post(f'/api/cases/{cid}/evidence',data=meta,files={'file':('auth.csv',auth_csv,'text/csv')}).json()['id']
+ ws1=client.get(f'/api/cases/{cid}/workspace').json()
+ assert ws1['source_states']['authentication']['examination_status']=='examined_inconclusive'
+ assert not any(r['source_type']=='authentication' for r in ws1['investigation']['recommendations'])
+ # Routine reads must not mutate verified_at or add history
+ v_time=ws1['evidence'][0]['verified_at']; hist_len=len(ws1['history'])
+ client.get(f'/api/cases'); client.get(f'/api/evidence/{eid}'); client.get(f'/api/cases/{cid}/timeline'); client.get(f'/api/cases/{cid}/graph')
+ ws2=client.get(f'/api/cases/{cid}/workspace').json()
+ assert ws2['evidence'][0]['verified_at']==v_time and len(ws2['history'])==hist_len
+ # Marking supplementary_available allows recommending authentication again
+ client.patch(f'/api/cases/{cid}/sources',json={'authentication':{'supplementary_available':True}})
+ assert any(r['source_type']=='authentication' for r in client.get(f'/api/cases/{cid}/investigation').json()['recommendations'])
+
+def test_severity_invalidates_response_and_report_snapshot_consistency():
+ cid=client.post('/api/demo/load',json={'scenario_id':'account_compromise'}).json()['id']
+ for src in ('authentication','file_activity'): client.post(f'/api/demo/{cid}/release-evidence',json={'source_type':src})
+ ev_id=client.get(f'/api/cases/{cid}/evidence').json()[0]['id']
+ inv=client.get(f'/api/cases/{cid}/investigation').json()
+ client.post(f'/api/cases/{cid}/review',json={'conclusion':'account_compromise','notes':'Confirmed compromise indicators','supporting_evidence_ids':[ev_id],'assessment_revision':inv['assessment_revision']})
+ client.post(f'/api/cases/{cid}/response',json={'severity':'medium','notes':'Initial'})
+ # Report export must keep review fresh
+ prev=client.get(f'/api/cases/{cid}/report',params={'report_type':'summary','preview':'true'})
+ snap_id=prev.headers['x-axiom-snapshot-id']
+ dl=client.get(f'/api/cases/{cid}/report',params={'report_type':'summary','snapshot_id':snap_id})
+ assert dl.status_code==200 and dl.content==prev.content
+ assert client.get(f'/api/cases/{cid}').json()['review']['fresh'] is True
+ # Severity change invalidates response without invalidating review
+ client.patch(f'/api/cases/{cid}',json={'severity':'high'})
+ cobj=client.get(f'/api/cases/{cid}').json()
+ assert cobj['response']['fresh'] is False and cobj['review']['fresh'] is True
+ # Scope change makes old report snapshot stale (409)
+ client.patch(f'/api/cases/{cid}',json={'scope':{'target_hostname':'OTHER-HOST'}})
+ assert client.get(f'/api/cases/{cid}/report',params={'report_type':'summary','snapshot_id':snap_id}).status_code==409
+
+def test_long_content_and_integrity_failure_reports():
+ from main import getev,path
+ # Empty case report
+ empty_cid=client.post('/api/cases',json={'name':'Empty Case Report'}).json()['id']
+ for rtype in ('summary','detailed'):
+  r=client.get(f'/api/cases/{empty_cid}/report',params={'report_type':rtype})
+  assert r.status_code==200 and r.content.startswith(b'%PDF')
+ # Long metadata, long filename, long provenance, long investigator notes, XML chars, many events, and integrity failure
+ cid=client.post('/api/cases',json={'name':'Long <Content> & Report Case','description':'D'*3500,'investigator':'Analyst <One>'}).json()['id']
+ long_desc='Long source description with special <tags> & details. '*120
+ long_prov='Extensive provenance documentation block. '*120
+ long_fname=('very_long_evidence_export_filename_'*6)+'.csv'
+ rows=['event_id,timestamp,hostname,source_ip,destination_ip,bytes,direction,expected_transfer']
+ for i in range(60):
+  rows.append(f'NL{i},2026-11-29T09:{i%60:02}:00Z,PC01,192.0.2.10,198.51.100.20,{120000000 if i==0 else 1500},outbound,false')
+ data={'source_type':'network','source_description':long_desc,'collector':'Collector','acquisition_method':'Export','acquired_at':'2026-11-29T10:00:00Z','authorized':'true','synthetic':'true','provenance_notes':long_prov}
+ up=client.post(f'/api/cases/{cid}/evidence',data=data,files={'file':(long_fname,'\n'.join(rows).encode(),'text/csv')})
+ assert up.status_code==200
+ eid=up.json()['id']
+ client.post(f'/api/cases/{cid}/review',json={'conclusion':'inconclusive','notes':'Investigator note <detail> & summary. '*80})
+ client.post(f'/api/cases/{cid}/response',json={'notes':'Response note with long narrative. '*80})
+ for rtype in ('summary','detailed'):
+  res=client.get(f'/api/cases/{cid}/report',params={'report_type':rtype})
+  assert res.status_code==200 and res.content.startswith(b'%PDF')
+  assert f'AxiomDFIR_'.encode() or 'AxiomDFIR_' in res.headers['content-disposition']
+ # Corrupt stored evidence and generate report -> must detect integrity failure and still produce valid PDF
+ target=path(getev(eid)); target.write_bytes(b'corrupted')
+ rep=client.get(f'/api/cases/{cid}/report',params={'report_type':'detailed'})
+ assert rep.status_code==200 and rep.content.startswith(b'%PDF')
+ assert rep.headers['x-axiom-integrity-changed']=='true'
+ assert client.get(f'/api/evidence/{eid}').json()['integrity_status']=='HASH_MISMATCH'
+
+def test_supplementary_evidence_never_double_multiplies_category():
+ cid=client.post('/api/cases',json={'name':'Supplementary evidence test'}).json()['id']
+ meta={'source_type':'network','source_description':'net','collector':'analyst','acquisition_method':'export','acquired_at':'2026-11-29T10:00:00Z','authorized':'true','synthetic':'true'}
+ net1=b'event_id,timestamp,hostname,source_ip,destination_ip,bytes,direction,expected_transfer\nN1,2026-11-29T09:12:00Z,PC01,192.0.2.10,198.51.100.20,120000000,outbound,false\n'
+ net2=b'event_id,timestamp,hostname,source_ip,destination_ip,bytes,direction,expected_transfer\nN2,2026-11-29T09:13:00Z,PC01,192.0.2.10,198.51.100.20,130000000,outbound,false\n'
+ assert client.post(f'/api/cases/{cid}/evidence',data=meta,files={'file':('net1.csv',net1,'text/csv')}).status_code==200
+ p1=client.get(f'/api/cases/{cid}/investigation').json()['posterior']
+ assert client.post(f'/api/cases/{cid}/evidence',data=meta,files={'file':('net2.csv',net2,'text/csv')}).status_code==200
+ p2=client.get(f'/api/cases/{cid}/investigation').json()['posterior']
+ # Posterior must NOT multiply network likelihood twice
+ assert p1==p2
+
+def test_job_status_categorical_validation_and_review_self_consistency():
+ cid=client.post('/api/cases',json={'name':'Job status test'}).json()['id']
+ meta={'source_type':'file_activity','source_description':'files','collector':'analyst','acquisition_method':'export','acquired_at':'2026-11-29T10:00:00Z','authorized':'true','synthetic':'true'}
+ bad_file=b'event_id,timestamp,username,hostname,file_name,operation,job_status\nF1,2026-11-29T09:10:00Z,backup01,PC01,records.csv,backup_completed,invalid_state\n'
+ assert client.post(f'/api/cases/{cid}/evidence',data=meta,files={'file':('bad.csv',bad_file,'text/csv')}).status_code==400
+ # Saving review must not alter assessment_revision or mark itself stale
+ demo_cid=client.post('/api/demo/load',json={'scenario_id':'account_compromise'}).json()['id']
+ for src in ('authentication','file_activity'): client.post(f'/api/demo/{demo_cid}/release-evidence',json={'source_type':src})
+ inv_before=client.get(f'/api/cases/{demo_cid}/investigation').json()
+ ev_id=client.get(f'/api/cases/{demo_cid}/evidence').json()[0]['id']
+ rev=client.post(f'/api/cases/{demo_cid}/review',json={'conclusion':'account_compromise','notes':'Verified compromise','supporting_evidence_ids':[ev_id],'assessment_revision':inv_before['assessment_revision']}).json()
+ inv_after=client.get(f'/api/cases/{demo_cid}/investigation').json()
+ assert rev['fresh'] is True and inv_after['assessment_revision']==inv_before['assessment_revision']
+
+def test_all_five_scenarios_end_to_end():
+ expected={
+  'account_compromise':('READY_FOR_REVIEW','account_compromise'),
+  'insider_misuse':('READY_FOR_REVIEW','insider_misuse'),
+  'authorized_backup':('QUALIFIED_REVIEW_READY','authorized_backup'),
+  'incomplete_evidence':('INCONCLUSIVE',None),
+  'contradictory_evidence':('INCONCLUSIVE','authorized_backup'),
+ }
+ for sid,(exp_status,exp_lead) in expected.items():
+  case=client.post('/api/demo/load',json={'scenario_id':sid}).json(); cid=case['id']
+  for src in ('authentication','file_activity'):
+   if case['sources'][src]['available']:
+    assert client.post(f'/api/demo/{cid}/release-evidence',json={'source_type':src}).status_code==200
+  inv=client.get(f'/api/cases/{cid}/investigation').json()
+  assert inv['status']==exp_status and inv['leading_hypothesis']==exp_lead
+  assert client.get(f'/api/cases/{cid}/report',params={'report_type':'summary'}).content.startswith(b'%PDF')
+  assert client.get(f'/api/cases/{cid}/report',params={'report_type':'detailed'}).content.startswith(b'%PDF')

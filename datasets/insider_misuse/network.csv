@@ -1,5 +1,9 @@
-event_id,timestamp,hostname,source_ip,destination_ip,bytes,direction,expected_transfer
-N0,2026-11-29T09:12:00Z,PC01,192.0.2.10,198.51.100.20,120000000,outbound,false
-N1,2026-11-29T09:13:00Z,PC01,192.0.2.10,198.51.100.20,1000,outbound,false
-N2,2026-11-29T09:14:00Z,PC01,192.0.2.10,198.51.100.20,1000,outbound,false
-N3,2026-11-29T09:15:00Z,PC01,192.0.2.10,198.51.100.20,1000,outbound,false
+event_id,timestamp,hostname,source_ip,destination_ip,bytes,direction,expected_transfer,expected_destination
+N0,2026-11-29T09:12:00Z,PC01,192.0.2.10,198.51.100.20,120000000,outbound,false,false
+N1,2026-11-29T09:12:30Z,PC01,192.0.2.10,198.51.100.20,48000,outbound,false,false
+N2,2026-11-29T09:13:15Z,PC01,198.51.100.20,192.0.2.10,4200,inbound,true,true
+N3,2026-11-29T09:04:00Z,PC01,192.0.2.10,203.0.113.15,18500,outbound,true,true
+N4,2026-11-29T09:06:00Z,PC02,192.0.2.25,203.0.113.40,64000,outbound,true,true
+N5,2026-11-29T09:15:00Z,PC02,192.0.2.25,203.0.113.99,2500000,outbound,true,true
+N6,2026-11-29T09:20:00Z,SRV-APP01,192.0.2.50,203.0.113.12,92000,inbound,true,true
+N7,2026-11-29T11:40:00Z,PC01,192.0.2.10,203.0.113.15,12400,outbound,true,true

@@ -1,5 +1,9 @@
-event_id,timestamp,username,hostname,file_name,operation,sensitive,access_type
-F0,2026-11-29T09:08:00Z,employee01,PC01,records.csv,read,true,interactive
-F1,2026-11-29T09:09:00Z,employee01,PC01,records.csv,read,true,interactive
-F2,2026-11-29T09:10:00Z,employee01,PC01,records.csv,read,true,interactive
-F3,2026-11-29T09:11:00Z,employee01,PC01,records.csv,read,true,interactive
+event_id,timestamp,username,hostname,file_name,operation,sensitive,access_type,expected_activity,session_id
+F0,2026-11-29T09:06:00Z,employee01,PC01,records.csv,open,true,interactive,false,S-101
+F1,2026-11-29T09:08:00Z,employee01,PC01,records.csv,read,true,interactive,false,S-101
+F2,2026-11-29T09:09:30Z,employee01,PC01,records.csv,copy,true,interactive,false,S-101
+F3,2026-11-29T09:11:00Z,employee01,PC01,archive_export.zip,write,true,interactive,false,S-101
+F4,2026-11-29T09:07:00Z,intern03,PC02,handbook.pdf,read,false,interactive,true,S-204
+F5,2026-11-29T09:10:00Z,intern03,PC01,meeting_notes.txt,read,false,interactive,true,S-205
+F6,2026-11-29T09:14:00Z,admin02,SRV-APP01,app.log,read,false,service,true,S-301
+F7,2026-11-29T07:20:00Z,employee01,PC01,daily_plan.txt,read,false,interactive,true,S-090

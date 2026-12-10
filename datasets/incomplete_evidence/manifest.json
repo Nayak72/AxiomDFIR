@@ -1,16 +1,31 @@
 {
   "scenario_id": "incomplete_evidence",
   "display_name": "Incomplete Evidence",
+  "description": "Synthetic scenario with only network telemetry available; authentication and file-activity logs are unavailable.",
   "synthetic": true,
   "initial_source": "network",
+  "default_scope": {
+    "target_hostname": "PC01",
+    "destination_ip": "198.51.100.20",
+    "start_time": "2026-11-29T08:55:00Z",
+    "end_time": "2026-11-29T09:35:00Z"
+  },
+  "default_investigator": "K. Nayak (Lab)",
+  "default_severity": "medium",
   "available_sources": {
     "network": true,
     "authentication": false,
     "file_activity": false
   },
+  "source_authorization": {
+    "network": true,
+    "authentication": true,
+    "file_activity": true
+  },
   "estimated_collection_costs": {
     "network": 4,
     "authentication": 3,
     "file_activity": 5
-  }
+  },
+  "baseline_notes": "Demonstrates tied model support and appropriate abstention when corroborating sources are unavailable."
 }

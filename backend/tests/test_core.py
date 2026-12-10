@@ -76,3 +76,43 @@ def test_calculation_steps_reconstruct_final_posterior():
  assert len(steps)==2
  assert math.isclose(sum(steps[0]['weighted'].values()),steps[0]['normalizer'])
  assert all(math.isclose(steps[-1]['posterior'][h],v) for h,v in zip(HYPOTHESES,evaluate_hypotheses(obs)))
+
+def test_missing_baseline_classified_as_unknown():
+ file_missing={'source_type':'file_activity','details':{'event_id':'F1','timestamp':'2026-11-29T09:08:00Z','username':'employee01','hostname':'PC01','file_name':'records.csv','operation':'read','sensitive':'true','access_type':'interactive'}}
+ auth_missing={'source_type':'authentication','details':{'event_id':'A1','timestamp':'2026-11-29T09:00:00Z','username':'employee01','hostname':'PC01','source_ip':'192.0.2.10','status':'success'}}
+ net_missing={'source_type':'network','details':{'event_id':'N1','timestamp':'2026-11-29T09:12:00Z','hostname':'PC01','source_ip':'192.0.2.10','destination_ip':'198.51.100.20','bytes':'120000000','direction':'outbound'}}
+ obs=observations([file_missing,auth_missing,net_missing])
+ assert obs['file_activity']=='unknown'
+ assert obs['authentication']=='unknown'
+ assert obs['network']=='unknown'
+ # Conflicting network baseline flags must also yield unknown
+ net_conflict={'source_type':'network','details':{**net_missing['details'],'expected_transfer':'true','expected_destination':'false'}}
+ assert observations([net_conflict])['network']=='unknown'
+
+def test_relevance_classification_and_contextual_backup():
+ from main import classify_event_relevance
+ scope={'target_hostname':'PC01','account':'employee01','destination_ip':'198.51.100.20','start_time':'2026-11-29T09:00:00+00:00','end_time':'2026-11-29T09:30:00+00:00'}
+ events=[
+  {'id':'e1','source_type':'network','timestamp_utc':'2026-11-29T09:12:00+00:00','details':{'event_id':'N1','timestamp':'2026-11-29T09:12:00Z','hostname':'PC01','source_ip':'192.0.2.10','destination_ip':'198.51.100.20','bytes':'120000000','direction':'outbound','expected_transfer':'false'}},
+  # Contextual backup by backup01 on PC01 linked to transfer 198.51.100.20
+  {'id':'e2','source_type':'file_activity','timestamp_utc':'2026-11-29T09:08:00+00:00','details':{'event_id':'F1','timestamp':'2026-11-29T09:08:00Z','username':'backup01','hostname':'PC01','file_name':'records.csv','operation':'backup_started','job_id':'JOB01','authorization_reference':'AUTH-123','destination_ip':'198.51.100.20'}},
+  {'id':'e3','source_type':'file_activity','timestamp_utc':'2026-11-29T09:11:00+00:00','details':{'event_id':'F2','timestamp':'2026-11-29T09:11:00Z','username':'backup01','hostname':'PC01','file_name':'records.csv','operation':'backup_completed','job_id':'JOB01','authorization_reference':'AUTH-123','job_status':'success','destination_ip':'198.51.100.20'}},
+  # Unrelated account sharing host & timestamp must be background
+  {'id':'e4','source_type':'authentication','timestamp_utc':'2026-11-29T09:09:00+00:00','details':{'event_id':'A9','timestamp':'2026-11-29T09:09:00Z','username':'intern03','hostname':'PC01','source_ip':'192.0.2.99','status':'success','source_known':'false'}},
+  # Target account on wrong host sharing timestamp must be background
+  {'id':'e5','source_type':'authentication','timestamp_utc':'2026-11-29T09:09:00+00:00','details':{'event_id':'A10','timestamp':'2026-11-29T09:09:00Z','username':'employee01','hostname':'PC99','source_ip':'192.0.2.99','status':'success','source_known':'false'}},
+  # Target account + host outside time window must be background
+  {'id':'e6','source_type':'authentication','timestamp_utc':'2026-11-29T11:00:00+00:00','details':{'event_id':'A11','timestamp':'2026-11-29T11:00:00Z','username':'employee01','hostname':'PC01','source_ip':'192.0.2.99','status':'success','source_known':'false'}},
+  # Unrelated interactive file read on PC01 at same time must be background
+  {'id':'e7','source_type':'file_activity','timestamp_utc':'2026-11-29T09:10:00+00:00','details':{'event_id':'F9','timestamp':'2026-11-29T09:10:00Z','username':'intern03','hostname':'PC01','file_name':'notes.txt','operation':'read','sensitive':'true','access_type':'interactive','expected_activity':'false'}},
+ ]
+ classified={e['id']:e for e in classify_event_relevance(events,scope)}
+ assert classified['e1']['relevance_level']=='directly_relevant'
+ assert classified['e2']['relevance_level']=='contextually_relevant'
+ assert classified['e3']['relevance_level']=='contextually_relevant'
+ assert all(classified[k]['relevance_level']=='background' for k in ('e4','e5','e6','e7'))
+ assert all(classified[k]['relevance_explanation'] for k in classified)
+ relevant=[e for e in classified.values() if e['relevance_level']!='background']
+ obs=observations(relevant)
+ assert obs['file_activity']=='corroborated_backup_execution'
+ assert 'authentication' not in obs
