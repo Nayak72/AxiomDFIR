@@ -11,9 +11,7 @@ from reportlab.platypus import (
     Paragraph,
     Spacer,
     LongTable,
-    Table,
     TableStyle,
-    KeepTogether,
 )
 from reportlab.graphics.shapes import Drawing, Rect, Line, String, PolyLine
 
@@ -58,7 +56,7 @@ STYLES = {
         textColor=TEAL,
         spaceBefore=12,
         spaceAfter=5,
-        keepWithNext=True,
+        keepWithNext=False,
     ),
     'Subheading': ParagraphStyle(
         name='AxiomSubheading',
@@ -68,7 +66,7 @@ STYLES = {
         textColor=INK,
         spaceBefore=7,
         spaceAfter=3,
-        keepWithNext=True,
+        keepWithNext=False,
     ),
     'Body': ParagraphStyle(
         name='AxiomBody',
@@ -260,12 +258,31 @@ def _entity_summary_diagram(timeline: list[dict]) -> Drawing | None:
     return d
 
 
+def _readable_scope(scope: dict) -> str:
+    if not scope or not any(scope.values()):
+        return 'unrestricted case scope'
+    parts = []
+    if scope.get('account'):
+        parts.append(f"account {scope['account']}")
+    if scope.get('target_hostname'):
+        parts.append(f"host {scope['target_hostname']}")
+    if scope.get('destination_ip'):
+        parts.append(f"destination {scope['destination_ip']}")
+    if scope.get('start_time') and scope.get('end_time'):
+        parts.append(f"between {scope['start_time']} and {scope['end_time']}")
+    elif scope.get('start_time'):
+        parts.append(f"from {scope['start_time']}")
+    elif scope.get('end_time'):
+        parts.append(f"through {scope['end_time']}")
+    return 'activity involving ' + ', '.join(parts)
+
+
 def _executive_narrative(case, result, evidence, ev_map) -> list[str]:
     meta = case.get('case_metadata', {})
     scope = meta.get('scope', {})
     active_ev = [e for e in evidence if e.get('is_active', True)]
     verified_cats = sorted({pretty(e['source_type']) for e in active_ev if e['integrity_status'] == 'VERIFIED'})
-    scope_desc = ', '.join(f'{k}={v}' for k, v in scope.items() if v) or 'unrestricted case scope'
+    scope_desc = _readable_scope(scope)
     lead = result.get('leading_hypothesis')
     tied = result.get('leading_hypotheses', [])
     review = case.get('review')
@@ -274,7 +291,7 @@ def _executive_narrative(case, result, evidence, ev_map) -> list[str]:
     paras = []
     paras.append(
         f"This investigation ({case['name']}, ref {_case_ref(case)}) was initiated under {meta.get('severity', 'medium')} severity "
-        f"with documented scope ({scope_desc}). "
+        f"concerning {scope_desc}. "
         f"{len(active_ev)} active evidence artifact(s) were registered across categories: "
         f"{', '.join(verified_cats) if verified_cats else 'none verified'}."
     )
@@ -429,18 +446,14 @@ def make_report(case, result, evidence, timeline, history, custody, generated_at
         for e in evidence:
             disp = ev_map[e['id']]
             m = e.get('metadata', {})
-            block = [
-                p(f"{disp} — {e['original_filename']} ({pretty(e['source_type'])}) [{e['integrity_status']}]", 'Subheading'),
-                p_markup(f"<b>Registered SHA-256:</b> <font name='Courier' size='8.5'>{safe_text(e['sha256'])}</font>", 'Body'),
-                p_markup(f"<b>Current SHA-256:</b> <font name='Courier' size='8.5'>{safe_text(e.get('current_sha256') or 'Unavailable')}</font>", 'Body'),
-                p(f"Last Verified: {e.get('verified_at') or 'Unknown'} | Collector: {m.get('collector') or 'Not documented'} | Acquisition: {m.get('acquisition_method') or 'Not documented'}", 'Body'),
-                p(f"Source Description: {m.get('source_description') or 'Not documented'}", 'Body'),
-                p(f"Provenance Notes: {m.get('provenance_notes') or 'Not documented'}", 'Body'),
-            ]
+            story.append(p(f"{disp} — {e['original_filename']} ({pretty(e['source_type'])}) [{e['integrity_status']}]", 'Subheading'))
+            story.append(p_markup(f"<b>Registered SHA-256:</b> <font name='Courier' size='8.5'>{safe_text(e['sha256'])}</font>", 'Body'))
+            story.append(p_markup(f"<b>Current SHA-256:</b> <font name='Courier' size='8.5'>{safe_text(e.get('current_sha256') or 'Unavailable')}</font>", 'Body'))
+            story.append(p(f"Last Verified: {e.get('verified_at') or 'Unknown'} | Collector: {m.get('collector') or 'Not documented'} | Acquisition: {m.get('acquisition_method') or 'Not documented'}", 'Body'))
+            story.append(p(f"Source Description: {m.get('source_description') or 'Not documented'}", 'Body'))
+            story.append(p(f"Provenance Notes: {m.get('provenance_notes') or 'Not documented'}", 'Body'))
             if e.get('replaces_evidence_id'):
-                block.append(p(f"Recovery Lineage: Replaces {ev_map.get(e['replaces_evidence_id'], e['replaces_evidence_id'])} via {e.get('recovery_method') or 're-acquisition'} by {e.get('recovered_by') or 'analyst'}.", 'Body'))
-            story.append(KeepTogether(block[:4]))
-            story.extend(block[4:])
+                story.append(p(f"Recovery Lineage: Replaces {ev_map.get(e['replaces_evidence_id'], e['replaces_evidence_id'])} via {e.get('recovery_method') or 're-acquisition'} by {e.get('recovered_by') or 'analyst'}.", 'Body'))
 
     # 5. Key forensic findings
     story.append(p('5. Key Forensic Findings' if detailed else '4. Key Forensic Findings', 'Heading'))
@@ -549,11 +562,20 @@ def make_report(case, result, evidence, timeline, history, custody, generated_at
         if response.get('inputs', {}).get('notes'):
             story.append(p(f"Response Notes: {response['inputs']['notes']}"))
         resp_rows = []
+        long_notes = []
         for i, act_text in enumerate(response.get('actions', [])):
             entry = response.get('checklist', {}).get(str(i), {})
             cat = response.get('action_details', [{}])[i].get('category', f'Action {i + 1}')
-            resp_rows.append([cat, act_text, pretty(entry.get('status', 'pending')), _short_cell(entry.get('notes', '—'), 100)])
+            note_val = entry.get('notes', '') or '—'
+            if len(note_val) > 100:
+                long_notes.append((cat, note_val))
+                cell_note = f'See full note below ({len(note_val)} chars)'
+            else:
+                cell_note = note_val
+            resp_rows.append([cat, act_text, pretty(entry.get('status', 'pending')), cell_note])
         story.append(_build_table(['Category', 'Advisory Action', 'Status', 'Checklist Note'], resp_rows, [32 * mm, 82 * mm, 24 * mm, 36 * mm]))
+        for cat, full_note in long_notes:
+            story.append(p(f"Checklist Note ({cat}): {full_note}", 'Body'))
     else:
         story.append(p('No advisory incident response plan recorded.'))
 
@@ -592,13 +614,14 @@ def make_report(case, result, evidence, timeline, history, custody, generated_at
             if not event.get('valid'):
                 continue
             ev_lbl = event['details'].get('event_id', event['id'])
-            for key in ('hostname', 'username', 'source_ip', 'destination_ip', 'session_id', 'file_name', 'job_id'):
-                if event['details'].get(key):
-                    assoc_rows.append([ev_lbl, pretty(key), str(event['details'][key])])
-            for ref in event.get('source_references', []):
-                if ref.get('valid'):
-                    assoc_rows.append([ev_lbl, 'source reference', f"{ev_map.get(ref['evidence_id'], ref['evidence_id'])} / {ref['raw_reference']}"])
-        story.append(_build_table(['Event', 'Attribute / Relation', 'Value'], assoc_rows, [32 * mm, 46 * mm, 96 * mm], mono_cols=(0, 2)))
+            attrs = [f"{k}={event['details'][k]}" for k in ('hostname', 'username', 'source_ip', 'destination_ip', 'session_id', 'file_name', 'job_id') if event['details'].get(k)]
+            src_refs = [f"{ev_map.get(ref['evidence_id'], ref['evidence_id'])}/{ref['raw_reference']}" for ref in event.get('source_references', []) if ref.get('valid')]
+            assoc_rows.append([
+                f"{ev_lbl}\n{event['timestamp_utc'].replace('T', ' ').replace('+00:00', 'Z')}",
+                ', '.join(src_refs) or '—',
+                '; '.join(attrs) or '—',
+            ])
+        story.append(_build_table(['Event / UTC', 'Source Evidence Ref', 'Recorded Forensic Attributes'], assoc_rows, [38 * mm, 42 * mm, 94 * mm], mono_cols=(0, 1)))
 
         story.append(p('Appendix C — Custody History Log', 'Subheading'))
         cust_rows = [
@@ -607,7 +630,7 @@ def make_report(case, result, evidence, timeline, history, custody, generated_at
                 pretty(x['action']),
                 ev_map.get(x['evidence_id'], x['evidence_id'][:8]),
                 x['performed_by'],
-                _short_cell(x['details'], 140),
+                x['details'] or '—',
             ]
             for x in custody
         ]

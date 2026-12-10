@@ -1,4 +1,4 @@
-import hashlib, io, json, os, re, shutil, uuid, math, ipaddress
+import hashlib, io, json, os, re, shutil, sqlite3, uuid, math, ipaddress
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query
@@ -261,6 +261,7 @@ def upload(
             acquired_at=meta.get('acquired_at') or now(),
             provenance_notes=meta.get('provenance_notes', ''),
             source_description=meta.get('source_description', ''),
+            confirm_source_available=confirm_source_available,
         )
 
     if not src_conf['available']:
@@ -320,6 +321,25 @@ def upload(
                 )
             custody(c, eid, 'ANALYSIS_COMPLETED', f'{len(rows)} records')
             mark_stale(c, case_id, 'New evidence registered')
+    except sqlite3.IntegrityError:
+        shutil.rmtree(folder, ignore_errors=True)
+        with connect() as c:
+            dup = c.execute(
+                'SELECT id FROM evidence WHERE case_id=? AND sha256=? AND is_active=1',
+                (case_id, digest),
+            ).fetchone()
+        if dup:
+            live_status = verify(dup['id'], record=False)
+            if live_status == 'VERIFIED':
+                return {'duplicate': True, 'existing_evidence_id': dup['id'], 'integrity_status': 'VERIFIED'}
+            return {
+                'duplicate': False,
+                'recovery_available': True,
+                'existing_evidence_id': dup['id'],
+                'integrity_status': live_status,
+                'message': f'Existing active evidence ({live_status}) shares this SHA-256. Use explicit recovery to replace it while preserving custody history.',
+            }
+        raise
     except Exception:
         shutil.rmtree(folder, ignore_errors=True)
         raise
@@ -337,6 +357,7 @@ def recover_evidence(
     acquired_at,
     provenance_notes='',
     source_description='',
+    confirm_source_available=False,
 ):
     old = getev(eid)
     if case_id and old['case_id'] != case_id:
@@ -344,8 +365,13 @@ def recover_evidence(
     cid = old['case_id']
     case = getcase(cid)
     source = old['source_type']
-    if not case['sources'][source]['authorized']:
+    src_conf = case['sources'][source]
+    if not src_conf['authorized']:
         fail(f"Source '{source}' is marked unauthorized in case settings; recovery cannot proceed.")
+    if not src_conf['available'] and not confirm_source_available:
+        fail(
+            f"Source '{source}' is marked unavailable in saved case settings. Confirm that replacement evidence is now available before recovering."
+        )
     if not old['is_active']:
         fail('Cannot recover an already superseded evidence item; recover the current active copy instead.')
     if not data:
@@ -387,6 +413,10 @@ def recover_evidence(
         target.write_bytes(data)
         with connect() as c:
             c.execute('BEGIN IMMEDIATE')
+            if not src_conf['available'] and confirm_source_available:
+                updated_sources = dict(case['sources'])
+                updated_sources[source] = {**src_conf, 'available': True}
+                c.execute('UPDATE cases SET sources=? WHERE id=?', (json.dumps(updated_sources), cid))
             # Atomically supersede old copy ONLY after verifying/parsing/writing replacement
             cur = c.execute('UPDATE evidence SET is_active=0 WHERE id=? AND case_id=? AND is_active=1', (eid, cid))
             if cur.rowcount != 1:
@@ -736,8 +766,12 @@ def _compute_source_states(case, active_ev, all_ev, obs, relevant_events):
         else:
             exam_status = 'examined_inconclusive'
 
-        # Do not repeatedly recommend an unchanged inconclusive artifact unless supplementary_available or replacement_required
+        # Expected information gain applies ONLY when a category lacks an informative observation.
+        # Replacement of a secondary invalid artifact while the category is already informative must NOT
+        # treat the category as an unexamined independent information-gain candidate.
         if not conf['authorized']:
+            eligible = False
+        elif informative:
             eligible = False
         elif replacement_required and conf['available']:
             eligible = True
@@ -998,7 +1032,7 @@ class ReviewIn(BaseModel):
     contradiction_acknowledgment: str = ''
     supporting_evidence_ids: list[str] = Field(default_factory=list)
     contradiction_dispositions: list[ContradictionDispositionIn] = Field(default_factory=list)
-    assessment_revision: str | None = None
+    assessment_revision: str = Field(min_length=1)
 
 
 class ResponseChecklistIn(BaseModel):
@@ -1063,6 +1097,8 @@ def update_case(cid: str, body: CasePatch):
         fail('Invalid severity')
     if changes.get('scope') is not None:
         changes['scope'] = validate_scope(changes['scope'])
+    scope_changed = 'scope' in changes and changes['scope'] != meta.get('scope', {})
+    cost_aware_changed = 'cost_aware' in changes and changes['cost_aware'] != meta.get('cost_aware', True)
     severity_changed = 'severity' in changes and changes['severity'] != meta.get('severity', 'medium')
     for field in ('investigator', 'severity', 'scope', 'cost_aware'):
         if field in changes and changes[field] is not None:
@@ -1077,15 +1113,16 @@ def update_case(cid: str, body: CasePatch):
                 cid,
             ),
         )
-        if 'scope' in changes or 'cost_aware' in changes:
-            mark_stale(c, cid, 'Case scope or ranking settings changed')
-        elif severity_changed:
-            # Changing case severity invalidates existing response recommendations while preserving review
-            row = c.execute('SELECT response FROM cases WHERE id=?', (cid,)).fetchone()
-            if row and row['response']:
-                resp = json.loads(row['response'])
-                resp.update({'fresh': False, 'stale_reason': 'Case severity changed'})
-                c.execute('UPDATE cases SET response=? WHERE id=?', (json.dumps(resp), cid))
+        if scope_changed:
+            mark_stale(c, cid, 'Case scope changed')
+        elif severity_changed or cost_aware_changed:
+            # Ranking-only or severity changes keep valid reviews fresh; severity invalidates response only
+            if severity_changed:
+                row = c.execute('SELECT response FROM cases WHERE id=?', (cid,)).fetchone()
+                if row and row['response']:
+                    resp = json.loads(row['response'])
+                    resp.update({'fresh': False, 'stale_reason': 'Case severity changed'})
+                    c.execute('UPDATE cases SET response=? WHERE id=?', (json.dumps(resp), cid))
     assess(cid, save=True, check_integrity=False)
     return getcase(cid)
 
@@ -1098,13 +1135,27 @@ def _timeline_rows(cid):
 
 @app.get('/api/cases/{cid}/workspace')
 def workspace(cid: str):
-    """Consolidated single-snapshot endpoint without mutating verification timestamps."""
-    cobj = getcase(cid)
-    ev = _list_evidence_raw(cid, include_inactive=True)
-    active_ev = [e for e in ev if e['is_active']]
-    result = assess(cid, save=False, check_integrity=False)
-    tl = _timeline_rows(cid)
-    hist = investigation_history(cid)
+    """Consolidated single-snapshot endpoint using bounded consistency check without mutating verification timestamps."""
+    for _ in range(2):
+        cobj = getcase(cid)
+        ev = _list_evidence_raw(cid, include_inactive=True)
+        active_ev = [e for e in ev if e['is_active']]
+        result = assess(cid, save=False, check_integrity=False)
+        tl = _timeline_rows(cid)
+        hist = investigation_history(cid)
+        rev1 = _workspace_revision(cobj, active_ev, result)
+        # Re-verify case metadata & active evidence state did not change mid-assembly
+        cobj_check = getcase(cid)
+        ev_check = [e for e in _list_evidence_raw(cid, include_inactive=True) if e['is_active']]
+        if (
+            cobj_check['case_metadata'] == cobj['case_metadata']
+            and cobj_check['sources'] == cobj['sources']
+            and cobj_check['review'] == cobj['review']
+            and cobj_check['response'] == cobj['response']
+            and [(e['id'], e['sha256'], e['integrity_status']) for e in ev_check]
+            == [(e['id'], e['sha256'], e['integrity_status']) for e in active_ev]
+        ):
+            break
     return {
         'case': cobj,
         'case_ref': _case_display_ref(cobj),
@@ -1117,7 +1168,7 @@ def workspace(cid: str):
         'history': hist,
         'review': cobj['review'],
         'response': cobj['response'],
-        'workspace_revision': _workspace_revision(cobj, active_ev, result),
+        'workspace_revision': rev1,
         'assessment_revision': result['assessment_revision'],
         'integrity_summary': {
             'active_total': len(active_ev),
@@ -1205,6 +1256,7 @@ async def recover_evidence_endpoint(
     acquired_at: str = Form(...),
     provenance_notes: str = Form(''),
     source_description: str = Form(''),
+    confirm_source_available: bool = Form(False),
 ):
     try:
         stamp = datetime.fromisoformat(acquired_at.replace('Z', '+00:00'))
@@ -1223,6 +1275,7 @@ async def recover_evidence_endpoint(
         acquired_at=acquired_at,
         provenance_notes=provenance_notes,
         source_description=source_description,
+        confirm_source_available=confirm_source_available,
     )
 
 
@@ -1428,7 +1481,10 @@ def investigation_history(cid: str):
 @app.patch('/api/cases/{cid}/sources')
 def source_settings(cid: str, body: dict):
     cobj = getcase(cid)
+    old_sources = json.loads(json.dumps(cobj['sources']))
     sources = cobj['sources']
+    before_assess = assess(cid, save=False, check_integrity=False)
+
     for key, value in body.items():
         if key not in sources or not isinstance(value, dict):
             fail('Invalid source')
@@ -1444,10 +1500,25 @@ def source_settings(cid: str, body: dict):
             or not 0 <= sources[key]['cost'] <= 10000
         ):
             fail('Invalid source configuration')
+
+    # Determine whether changes affect forensic sufficiency/corroboration/authorization vs ranking cost only
+    auth_changed = any(sources[s]['authorized'] != old_sources[s]['authorized'] for s in sources)
+    avail_changed = any(sources[s]['available'] != old_sources[s]['available'] for s in sources)
+
     with connect() as c:
         c.execute('UPDATE cases SET sources=? WHERE id=?', (json.dumps(sources), cid))
-        mark_stale(c, cid, 'Source settings changed')
-    return assess(cid, save=True, check_integrity=False)
+
+    after_assess = assess(cid, save=True, check_integrity=False)
+    material_assessment_change = (
+        after_assess['assessment_revision'] != before_assess['assessment_revision']
+        or after_assess['status'] != before_assess['status']
+        or after_assess['checkpoint'].get('file_corroboration_pending') != before_assess['checkpoint'].get('file_corroboration_pending')
+    )
+    # Only invalidate saved review when authorization changed or assessment sufficiency/status materially changed
+    if auth_changed or material_assessment_change or (avail_changed and before_assess['status'] in ('INCONCLUSIVE', 'ADDITIONAL_EVIDENCE_REQUIRED', 'PENDING_CORROBORATION')):
+        with connect() as c:
+            mark_stale(c, cid, 'Material source availability or authorization settings changed')
+    return after_assess
 
 
 VALID_CONTRADICTION_STATUSES = (
@@ -1457,6 +1528,62 @@ VALID_CONTRADICTION_STATUSES = (
     'reviewed_unresolved',
     'explained_with_supporting_evidence',
 )
+
+
+def validate_contradiction_resolution(matched_contradiction, conclusion, disp, findings, valid_ids, active_ev_by_id):
+    """Validate that evidence cited to explain a contradiction specifically explains that contradiction under the supported conclusion."""
+    obs_id = matched_contradiction['observation_id']
+    c_source = matched_contradiction['source']
+    c_outcome = matched_contradiction['outcome']
+
+    if not disp.explanation.strip():
+        fail(f'Explained contradiction {obs_id} requires a non-empty explanation')
+    if not disp.related_evidence_ids:
+        fail(f'Explained contradiction {obs_id} requires relevant verified supporting evidence')
+    if not set(disp.related_evidence_ids) <= valid_ids:
+        fail(f'Disposition for {obs_id} references invalid, inactive, or foreign evidence')
+
+    observed_findings = [f for f in findings if f.get('status') == 'observed' and f.get('outcome') != 'unknown']
+    by_source = {f['source_type']: f for f in observed_findings}
+    cited_set = set(disp.related_evidence_ids)
+
+    # Specific rule: unexpected network transfer explained as authorized_backup requires corroborated backup finding (FILE-001)
+    if c_source == 'network' and c_outcome == 'unexpected_network_transfer' and conclusion == 'authorized_backup':
+        file_f = by_source.get('file_activity')
+        if not file_f or file_f.get('outcome') != 'corroborated_backup_execution':
+            fail(
+                f'Explaining {obs_id} as an authorized backup requires a valid corroborated backup execution finding (FILE-001).'
+            )
+        backup_ev_ids = set(file_f.get('evidence_ids', []))
+        backup_file_ev_ids = {eid for eid in backup_ev_ids if active_ev_by_id.get(eid, {}).get('source_type') == 'file_activity'}
+        if not cited_set <= backup_ev_ids:
+            fail(
+                f'Supporting evidence for {obs_id} must reference the corroborated backup finding (FILE-001) rather than unrelated sources such as authentication alone.'
+            )
+        if not (cited_set & backup_file_ev_ids):
+            fail(
+                f'Explaining {obs_id} as an authorized backup requires citing the corroborated backup execution file-activity evidence.'
+            )
+        return
+
+    # General rule for other contradictions: cited evidence must come from observed findings favoring the supported conclusion
+    if conclusion not in HYPOTHESES:
+        return
+    h_idx = HYPOTHESES.index(conclusion)
+    favoring_findings = [
+        f for f in observed_findings
+        if f['source_type'] != c_source
+        and f['outcome'] in MODEL.get(f['source_type'], {})
+        and math.isclose(MODEL[f['source_type']][f['outcome']][h_idx], max(MODEL[f['source_type']][f['outcome']]), abs_tol=1e-9)
+    ]
+    allowed_ids = {eid for f in favoring_findings for eid in f.get('evidence_ids', [])}
+    contra_ids = set(by_source.get(c_source, {}).get('evidence_ids', []))
+    if not favoring_findings or not (cited_set & allowed_ids):
+        fail(
+            f'Explaining contradiction {obs_id} under {conclusion} requires valid observed evidence from findings that actually support {conclusion}.'
+        )
+    if not cited_set <= (allowed_ids | contra_ids):
+        fail(f'Evidence referenced for {obs_id} includes artifacts not linked to relevant explanatory findings.')
 
 
 @app.post('/api/cases/{cid}/review')
@@ -1469,7 +1596,7 @@ def review(cid: str, body: ReviewIn):
     result = assess(cid, save=True, check_integrity=True)
     case = getcase(cid)
 
-    if body.assessment_revision is not None and body.assessment_revision != result['assessment_revision']:
+    if body.assessment_revision != result['assessment_revision']:
         fail(
             f"Assessment revision {body.assessment_revision} is outdated (current: {result['assessment_revision']}). Refresh the investigation before submitting review.",
             status=409,
@@ -1477,6 +1604,7 @@ def review(cid: str, body: ReviewIn):
         )
 
     active_ev = _list_evidence_raw(cid, include_inactive=False)
+    active_ev_by_id = {e['id']: e for e in active_ev}
     valid_ids = {e['id'] for e in active_ev if e['integrity_status'] == 'VERIFIED'}
     if not set(body.supporting_evidence_ids) <= valid_ids:
         fail('Supporting evidence must belong to this case, be active, and pass integrity verification')
@@ -1512,21 +1640,10 @@ def review(cid: str, body: ReviewIn):
 
         if not set(disp.related_evidence_ids) <= valid_ids:
             fail(f'Disposition for {obs_id} references invalid, inactive, or foreign evidence')
-        # Evidence cited to resolve/explain a contradiction must be relevant to the current investigation findings
         if disp.related_evidence_ids and not set(disp.related_evidence_ids) <= relevant_ids:
             fail(f'Evidence referenced for contradiction {obs_id} must be relevant to the current investigation scope')
         if disp.status == 'explained_with_supporting_evidence':
-            if not disp.explanation.strip():
-                fail(f'Explained contradiction {obs_id} requires a non-empty explanation')
-            if not disp.related_evidence_ids:
-                fail(f'Explained contradiction {obs_id} requires relevant verified supporting evidence')
-            # Must cite at least one evidence item from a non-contradicting corroborating finding OR the contradicting source's own finding
-            relevant_for_this = set()
-            for f in result['findings']:
-                if f['outcome'] != 'unknown':
-                    relevant_for_this.update(f['evidence_ids'])
-            if not set(disp.related_evidence_ids) <= relevant_for_this:
-                fail(f'Evidence referenced for {obs_id} is not linked to an observed forensic finding')
+            validate_contradiction_resolution(matched, body.conclusion, disp, result['findings'], valid_ids, active_ev_by_id)
 
         disp_records.append({
             'observation_id': obs_id,
@@ -1999,6 +2116,7 @@ class ResearchConfig(BaseModel):
     contradiction_risk_threshold: float = Field(default=0.2, ge=0, le=1)
     cost_aware: bool = True
     costs: dict[str, float] = Field(default_factory=lambda: dict(COSTS))
+    variation_id: str | None = None
 
 
 def _research_variations():
@@ -2011,6 +2129,8 @@ def _research_variations():
             'truth': 'account_compromise',
             'costs': {'network': 4, 'authentication': 25, 'file_activity': 5},
             'available_sources': {'network': True, 'authentication': True, 'file_activity': True},
+            'authorized_sources': {'network': True, 'authentication': True, 'file_activity': True},
+            'inject_missing_baseline': False,
             'notes': 'Higher authentication acquisition cost tests cost-aware ranking vs pure information gain.',
         },
         {
@@ -2020,17 +2140,20 @@ def _research_variations():
             'truth': 'authorized_backup',
             'costs': {'network': 4, 'authentication': 3, 'file_activity': 5},
             'available_sources': {'network': True, 'authentication': False, 'file_activity': True},
+            'authorized_sources': {'network': True, 'authentication': True, 'file_activity': True},
+            'inject_missing_baseline': False,
             'notes': 'Tests backup corroboration when authentication logs are unavailable.',
         },
         {
             'variation_id': 'var_missing_baseline',
             'display_name': 'Variation: Missing Baseline (Unknown Context)',
-            'base_scenario': 'incomplete_evidence',
-            'truth': None,
+            'base_scenario': 'account_compromise',
+            'truth': 'account_compromise',
             'costs': {'network': 4, 'authentication': 3, 'file_activity': 5},
             'available_sources': {'network': True, 'authentication': True, 'file_activity': True},
+            'authorized_sources': {'network': True, 'authentication': True, 'file_activity': True},
             'inject_missing_baseline': True,
-            'notes': 'Omitted expected_activity and source_known flags must remain unknown and cause abstention.',
+            'notes': 'Strips expected_transfer, source_known, and expected_activity in memory so missing baseline context stays unknown and leads to appropriate abstention.',
         },
     ]
 
@@ -2038,6 +2161,24 @@ def _research_variations():
 @app.get('/api/research/variations')
 def research_variations():
     return _research_variations()
+
+
+def _parse_variation_events(scenario: str, source: str, root: Path, strip_baselines: bool) -> list[dict]:
+    f = fixture(scenario, source, root)
+    parsed = parse(f.read_bytes(), source, f.name)
+    out = []
+    for row in parsed:
+        det = dict(row['details'])
+        if strip_baselines:
+            if source == 'authentication':
+                det.pop('source_known', None)
+            elif source == 'file_activity':
+                det.pop('expected_activity', None)
+            elif source == 'network':
+                det.pop('expected_transfer', None)
+                det.pop('expected_destination', None)
+        out.append({'source_type': source, 'timestamp_utc': row['timestamp_utc'], 'details': det})
+    return out
 
 
 @app.post('/api/research/compare')
@@ -2050,11 +2191,29 @@ def research(config: ResearchConfig | None = None):
     root = DATA if config.dataset == 'expanded' else DATA.parent / 'datasets_original'
     available_manifests = manifests(root)
     names = {m['scenario_id'] for m in available_manifests}
-    if config.scenarios is not None and (
-        not config.scenarios or len(set(config.scenarios)) != len(config.scenarios) or not set(config.scenarios) <= names
-    ):
-        fail('Select at least one valid scenario, without duplicates')
-    selected = [m for m in available_manifests if config.scenarios is None or m['scenario_id'] in config.scenarios]
+
+    applied_variation = None
+    if config.variation_id:
+        applied_variation = next((v for v in _research_variations() if v['variation_id'] == config.variation_id), None)
+        if not applied_variation:
+            fail('Unknown experimental variation', 404)
+        base_manifest = next((m for m in available_manifests if m['scenario_id'] == applied_variation['base_scenario']), None)
+        if not base_manifest:
+            fail('Variation base scenario unavailable in selected dataset', 400)
+        # Validate that variation does not claim unavailable fixture files exist
+        for s, is_avail in applied_variation['available_sources'].items():
+            if is_avail and not base_manifest['available_sources'].get(s):
+                fail(f"Variation requires '{s}' fixture which is unavailable in {applied_variation['base_scenario']}")
+        selected = [base_manifest]
+        effective_costs = dict(applied_variation['costs'])
+    else:
+        if config.scenarios is not None and (
+            not config.scenarios or len(set(config.scenarios)) != len(config.scenarios) or not set(config.scenarios) <= names
+        ):
+            fail('Select at least one valid scenario, without duplicates')
+        selected = [m for m in available_manifests if config.scenarios is None or m['scenario_id'] in config.scenarios]
+        effective_costs = dict(config.costs)
+
     truths = {
         'account_compromise': 'account_compromise',
         'insider_misuse': 'insider_misuse',
@@ -2066,7 +2225,33 @@ def research(config: ResearchConfig | None = None):
     for manifest in selected:
         scenario = manifest['scenario_id']
         scope = manifest.get('default_scope', {})
-        available = [s for s in COSTS if manifest['available_sources'][s]]
+        avail_map = applied_variation['available_sources'] if applied_variation else manifest['available_sources']
+        auth_map = applied_variation.get('authorized_sources', {}) if applied_variation else manifest.get('source_authorization', {})
+        available = [s for s in COSTS if avail_map.get(s) and auth_map.get(s, True)]
+        strip_baselines = bool(applied_variation and applied_variation.get('inject_missing_baseline'))
+        truth = applied_variation['truth'] if applied_variation else truths[scenario]
+
+        # Precompute full available evidence assessment for evaluation-only sufficiency & premature stop audit
+        full_events = []
+        for available_source in available:
+            full_events.extend(_parse_variation_events(scenario, available_source, root, strip_baselines))
+        full_scoped = [e for e in classify_event_relevance(full_events, scope) if e['relevance_level'] != 'background']
+        full_observations = observations(full_scoped)
+        full_p = evaluate_hypotheses(full_observations)
+        full_leaders = [HYPOTHESES[i] for i, v in enumerate(full_p) if math.isclose(v, max(full_p), abs_tol=1e-9)]
+        full_lead = full_leaders[0] if len(full_leaders) == 1 else None
+        full_contradiction = any(
+            max(MODEL[s][o]) > RULES['contradiction_likelihood_ratio'] * MODEL[s][o][full_p.index(max(full_p))]
+            for s, o in full_observations.items()
+            if o in MODEL[s]
+        )
+        expected_sufficient = bool(
+            full_lead
+            and max(full_p) >= config.support_threshold
+            and sum(x != 'unknown' for x in full_observations.values()) >= 2
+            and not full_contradiction
+        )
+
         for strategy in ('exhaustive', 'static', 'adaptive', 'adaptive_v2'):
             acquired = []
             ev = []
@@ -2088,7 +2273,7 @@ def research(config: ResearchConfig | None = None):
                     )
                     remaining = [s for s in available if s not in acquired]
                     sufficient = max(p) >= config.support_threshold and sum(x != 'unknown' for x in obs.values()) >= 2 and not contradiction
-                    candidates = {s: {'available': s in remaining, 'authorized': True, 'cost': config.costs[s]} for s in COSTS}
+                    candidates = {s: {'available': s in remaining, 'authorized': auth_map.get(s, True), 'cost': effective_costs[s]} for s in COSTS}
                     ranked = rank_sources(p, candidates, config.cost_aware, config.support_threshold)
                     v2_pending = any((r['potential_contradiction_risk'] or 0) >= config.contradiction_risk_threshold for r in ranked) or (
                         obs.get('network') == 'unexpected_network_transfer' and 'file_activity' in remaining
@@ -2102,9 +2287,7 @@ def research(config: ResearchConfig | None = None):
                         source = ranked[0]['source_type']
                     else:
                         source = next(s for s in ('file_activity', 'authentication', 'network') if s in remaining)
-                f = fixture(scenario, source, root)
-                parsed = parse(f.read_bytes(), source, f.name)
-                ev += [{'source_type': source, 'timestamp_utc': e['timestamp_utc'], 'details': e['details']} for e in parsed]
+                ev += _parse_variation_events(scenario, source, root, strip_baselines)
                 acquired.append(source)
                 scoped_step = [e for e in classify_event_relevance(ev, scope) if e['relevance_level'] != 'background']
                 progression.append({'step': len(acquired), 'source_type': source, 'entropy_bits': entropy(evaluate_hypotheses(observations(scoped_step)))})
@@ -2120,7 +2303,7 @@ def research(config: ResearchConfig | None = None):
                 if o in MODEL[s]
             )
             sufficient = max(p) >= config.support_threshold and sum(x != 'unknown' for x in obs.values()) >= 2 and not contradiction
-            outcome = 'inconclusive' if not sufficient or not lead else 'correct' if lead == truths[scenario] else 'incorrect'
+            outcome = 'inconclusive' if not sufficient or not lead else 'correct' if lead == truth else 'incorrect'
 
             init_scoped = [
                 e for e in classify_event_relevance([x for x in ev if x['source_type'] == manifest.get('initial_source', 'network')], scope)
@@ -2128,35 +2311,33 @@ def research(config: ResearchConfig | None = None):
             ]
             initial_entropy = entropy(evaluate_hypotheses(observations(init_scoped)))
 
-            full_events = []
-            for available_source in available:
-                f = fixture(scenario, available_source, root)
-                full_events.extend(
-                    {'source_type': available_source, 'timestamp_utc': row['timestamp_utc'], 'details': row['details']}
-                    for row in parse(f.read_bytes(), available_source, f.name)
-                )
-            full_scoped = [e for e in classify_event_relevance(full_events, scope) if e['relevance_level'] != 'background']
-            full_observations = observations(full_scoped)
-            full_p = evaluate_hypotheses(full_observations)
             withheld = bool(
                 lead
                 and any(
                     source not in acquired
-                    and outcome in MODEL[source]
-                    and max(MODEL[source][outcome]) > RULES['contradiction_likelihood_ratio'] * MODEL[source][outcome][HYPOTHESES.index(lead)]
-                    for source, outcome in full_observations.items()
+                    and out_val in MODEL[source]
+                    and max(MODEL[source][out_val]) > RULES['contradiction_likelihood_ratio'] * MODEL[source][out_val][HYPOTHESES.index(lead)]
+                    for source, out_val in full_observations.items()
                 )
             )
             changed = bool(lead and (full_p[HYPOTHESES.index(lead)] < config.support_threshold or full_p.index(max(full_p)) != HYPOTHESES.index(lead)))
             premature = stop_reason == 'automatic sufficiency' and bool(set(available) - set(acquired)) and (withheld or changed)
+
+            expected_abstention = not expected_sufficient
+            if outcome == 'inconclusive':
+                abst_class = 'appropriate_abstention' if expected_abstention else 'unnecessary_abstention'
+            else:
+                abst_class = 'not_abstained'
+
             rows.append({
                 'entropy_progression': progression,
                 'entropy_reduction': initial_entropy - entropy(p),
-                'scenario': scenario,
+                'scenario': applied_variation['variation_id'] if applied_variation else scenario,
+                'base_scenario': scenario,
                 'strategy': strategy,
                 'collection_order': acquired,
                 'sources_examined': len(acquired),
-                'estimated_cost': sum(config.costs[s] for s in acquired),
+                'estimated_cost': sum(effective_costs[s] for s in acquired),
                 'final_hypothesis': lead,
                 'leading_hypotheses': leaders,
                 'posterior': dict(zip(HYPOTHESES, p)),
@@ -2166,7 +2347,10 @@ def research(config: ResearchConfig | None = None):
                 'stop_reason': stop_reason,
                 'premature_stop': premature,
                 'contradictory_evidence_uncollected': withheld,
-                'expected_abstention': truths[scenario] is None,
+                'ground_truth': truth,
+                'expected_sufficient': expected_sufficient,
+                'expected_abstention': expected_abstention,
+                'abstention_classification': abst_class,
             })
 
     metrics = {}
@@ -2174,13 +2358,13 @@ def research(config: ResearchConfig | None = None):
         group = [x for x in rows if x['strategy'] == strategy]
         total = len(group)
         abstentions = [x for x in group if x['expected_abstention']]
-        non_abstentions = [x for x in group if not x['expected_abstention']]
+        sufficient_cases = [x for x in group if x['expected_sufficient']]
         metrics[strategy] = {
             'correct_rate': sum(x['outcome'] == 'correct' for x in group) / total,
             'incorrect_rate': sum(x['outcome'] == 'incorrect' for x in group) / total,
             'inconclusive_rate': sum(x['outcome'] == 'inconclusive' for x in group) / total,
             'appropriate_abstentions': sum(x['outcome'] == 'inconclusive' for x in abstentions),
-            'unnecessary_abstentions': sum(x['outcome'] == 'inconclusive' for x in non_abstentions),
+            'unnecessary_abstentions': sum(x['outcome'] == 'inconclusive' for x in sufficient_cases),
             'sources_examined': sum(x['sources_examined'] for x in group),
             'average_sources': sum(x['sources_examined'] for x in group) / total,
             'estimated_cost': sum(x['estimated_cost'] for x in group),
@@ -2215,8 +2399,11 @@ def research(config: ResearchConfig | None = None):
         'method': 'SHA-256 of original fixture bytes compared with an in-memory copy containing an appended modification.',
         'limitation': 'Synthetic sample only; this does not establish universal detection or source authenticity.',
     }
+    effective_config = {**config.model_dump(), 'costs': effective_costs}
     return {
-        'configuration': config.model_dump(),
+        'configuration': effective_config,
+        'applied_variation': applied_variation,
+        'rule_version': '2.1.1',
         'results': rows,
         'metrics': metrics,
         'tampering_detection': tampering,

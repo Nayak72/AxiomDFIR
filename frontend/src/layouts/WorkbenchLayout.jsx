@@ -46,6 +46,7 @@ export function WorkbenchLayout({ children }) {
     setError,
     loading,
     mutating,
+    refresh,
     act,
     connection,
     toast,
@@ -135,6 +136,16 @@ export function WorkbenchLayout({ children }) {
           <span className="conn-pill" role="status">
             <i className={`conn-dot ${connection}`} aria-hidden="true" />
             Backend {connection}
+            {connection === 'unavailable' && (
+              <button
+                type="button"
+                className="table-link"
+                style={{ fontSize: 11, marginLeft: 4 }}
+                onClick={refresh}
+              >
+                Retry
+              </button>
+            )}
           </span>
 
           {workspace ? (

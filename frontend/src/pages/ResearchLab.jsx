@@ -17,6 +17,7 @@ export default function ResearchLab() {
   const [costAware, setCostAware] = useState(true);
   const [costs, setCosts] = useState({ authentication: 3, file_activity: 5, network: 4 });
   const [variations, setVariations] = useState([]);
+  const [variationId, setVariationId] = useState('');
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -25,7 +26,7 @@ export default function ResearchLab() {
     if (scenarios.length && !selected.length) {
       setSelected(scenarios.map((s) => s.scenario_id));
     }
-  }, [scenarios]);
+  }, [scenarios, selected.length]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -35,18 +36,23 @@ export default function ResearchLab() {
     return () => controller.abort();
   }, []);
 
-  const run = async () => {
+  const run = async (overrideVariationId = variationId) => {
     try {
       setBusy(true);
       setError('');
-      const r = await api.post('/research/compare', {
-        scenarios: selected,
+      const payload = {
         dataset,
         support_threshold: Number(support),
         contradiction_risk_threshold: Number(risk),
         cost_aware: costAware,
         costs,
-      });
+      };
+      if (overrideVariationId) {
+        payload.variation_id = overrideVariationId;
+      } else {
+        payload.scenarios = selected;
+      }
+      const r = await api.post('/research/compare', payload);
       setResult(r.data);
     } catch (e) {
       if (!axios.isCancel(e)) setError(e.response?.data?.detail?.message || e.message);
@@ -62,6 +68,7 @@ export default function ResearchLab() {
     setRisk(0.2);
     setCostAware(true);
     setCosts({ authentication: 3, file_activity: 5, network: 4 });
+    setVariationId('');
     setResult(null);
     setError('');
   };
@@ -69,6 +76,7 @@ export default function ResearchLab() {
   const download = (format) => {
     const fields = [
       'scenario',
+      'base_scenario',
       'strategy',
       'collection_order',
       'sources_examined',
@@ -78,6 +86,8 @@ export default function ResearchLab() {
       'final_entropy',
       'entropy_reduction',
       'outcome',
+      'expected_sufficient',
+      'abstention_classification',
       'stop_reason',
       'premature_stop',
       'contradictory_evidence_uncollected',
@@ -88,7 +98,9 @@ export default function ResearchLab() {
         : [
             fields.join(','),
             ...result.results.map((r) =>
-              fields.map((k) => `"${String(r[k] ?? '').replaceAll('"', '""')}"`).join(',')
+              fields
+                .map((k) => `"${String(r[k] ?? '').replaceAll('"', '""')}"`)
+                .join(',')
             ),
           ].join('\n');
     const url = URL.createObjectURL(
@@ -145,6 +157,7 @@ export default function ResearchLab() {
                 <label className="check-row" key={x.scenario_id}>
                   <input
                     type="checkbox"
+                    disabled={Boolean(variationId)}
                     checked={selected.includes(x.scenario_id)}
                     onChange={(e) =>
                       setSelected(
@@ -200,6 +213,7 @@ export default function ResearchLab() {
                   type="number"
                   min="0"
                   max="10000"
+                  disabled={Boolean(variationId)}
                   value={value}
                   onChange={(e) => setCosts({ ...costs, [source]: Number(e.target.value) })}
                 />
@@ -209,9 +223,19 @@ export default function ResearchLab() {
         </div>
 
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          <button type="button" className="btn" disabled={busy || !selected.length} onClick={run}>
-            {busy ? 'Running comparison…' : 'Run comparison'}
+          <button
+            type="button"
+            className="btn"
+            disabled={busy || (!variationId && !selected.length)}
+            onClick={() => run()}
+          >
+            {busy ? 'Running comparison…' : variationId ? 'Run selected variation' : 'Run comparison'}
           </button>
+          {variationId && (
+            <button type="button" className="btn btn-secondary" onClick={() => setVariationId('')}>
+              Clear variation
+            </button>
+          )}
           <button type="button" className="btn btn-secondary" onClick={reset}>
             Reset controls
           </button>
@@ -225,13 +249,31 @@ export default function ResearchLab() {
 
       {result && (
         <>
+          {result.applied_variation && (
+            <div className="notice-bar info">
+              <div>
+                <strong>Executed variation: {result.applied_variation.display_name}</strong> · Base:{' '}
+                {label(result.applied_variation.base_scenario)} · Sources available:{' '}
+                {Object.entries(result.applied_variation.available_sources)
+                  .filter(([, v]) => v)
+                  .map(([k]) => label(k))
+                  .join(', ')}{' '}
+                · Costs: N={result.applied_variation.costs.network}m, A={result.applied_variation.costs.authentication}m, F=
+                {result.applied_variation.costs.file_activity}m
+                {result.applied_variation.inject_missing_baseline ? ' · Missing baseline context injected in memory' : ''}
+              </div>
+            </div>
+          )}
+
           <section className="section-block" style={{ display: 'grid', gap: 10 }}>
             <div className="section-header">
               <div>
                 <h2>Strategy comparison metrics</h2>
                 <p>
-                  Dataset: {result.configuration.dataset} · {new Set(rows.map((x) => x.scenario)).size} selected scenarios ·{' '}
-                  {result.tampering_detection.detected} / {result.tampering_detection.samples} modifications detected ({result.tampering_detection.unchanged_controls_matched} unchanged controls matched)
+                  Dataset: {result.configuration.dataset} (rule v{result.rule_version || '2.1.1'}) ·{' '}
+                  {new Set(rows.map((x) => x.scenario)).size} selected scenarios ·{' '}
+                  {result.tampering_detection.detected} / {result.tampering_detection.samples} modifications detected (
+                  {result.tampering_detection.unchanged_controls_matched} unchanged controls matched)
                 </p>
               </div>
             </div>
@@ -275,7 +317,7 @@ export default function ResearchLab() {
 
             <div className="notice-bar">
               <div>
-                <strong>V1 vs. V2 trade-off:</strong> Adaptive V1 may stop earlier at lower cost but can miss a contradicting source (premature stop). Adaptive V2 preserves V1 sufficiency and delays stopping when contradiction risk exceeds threshold or an unexpected network transfer lacks file-activity corroboration—preventing premature errors while potentially matching exhaustive cost.
+                <strong>V1 vs. V2 trade-off:</strong> Adaptive V1 may stop earlier at lower cost but can miss a contradicting source (premature stop). Adaptive V2 preserves V1 sufficiency and delays stopping when contradiction risk exceeds threshold or an unexpected network transfer lacks file-activity corroboration—preventing premature errors while incurring the same modeled cost as exhaustive acquisition on these default cases.
               </div>
             </div>
           </section>
@@ -337,7 +379,7 @@ export default function ResearchLab() {
       )}
 
       {variations.length > 0 && (
-        <details className="section-block">
+        <details className="section-block" open>
           <summary style={{ cursor: 'pointer', fontWeight: 600, fontSize: 13 }}>
             Experimental variations catalog ({variations.length} documented parameter sets)
           </summary>
@@ -349,12 +391,12 @@ export default function ResearchLab() {
                   <th>Base scenario</th>
                   <th>Costs (N / A / F)</th>
                   <th>Notes</th>
-                  <th>Apply</th>
+                  <th>Run</th>
                 </tr>
               </thead>
               <tbody>
                 {variations.map((v) => (
-                  <tr key={v.variation_id}>
+                  <tr key={v.variation_id} className={variationId === v.variation_id ? 'selected-row' : ''}>
                     <td style={{ fontWeight: 600 }}>{v.display_name}</td>
                     <td>{label(v.base_scenario)}</td>
                     <td className="mono">{v.costs.network} / {v.costs.authentication} / {v.costs.file_activity}</td>
@@ -363,12 +405,15 @@ export default function ResearchLab() {
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"
+                        disabled={busy}
                         onClick={() => {
+                          setVariationId(v.variation_id);
                           setCosts(v.costs);
                           setSelected([v.base_scenario]);
+                          run(v.variation_id);
                         }}
                       >
-                        Load config
+                        Run variation
                       </button>
                     </td>
                   </tr>

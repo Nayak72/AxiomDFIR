@@ -68,16 +68,24 @@ test('controlled investigation, evidence inspector, graph, replay, review and sy
 
   await page.getByRole('tab', { name: 'Report Preview' }).click();
   await page.getByRole('button', { name: 'Preview report' }).click();
-  await expect(page.locator('iframe[title="Detailed forensic report preview"]')).toHaveAttribute('src', /^blob:/);
+  const previewFrame = page.locator('iframe[title="Detailed forensic report preview"]');
+  await expect(previewFrame).toHaveAttribute('src', /^blob:/);
+  const firstBlobSrc = await previewFrame.getAttribute('src');
+
+  // Navigate away and return -> shared snapshot URL must remain intact (not revoked)
+  await page.getByRole('link', { name: 'Case Overview' }).click();
+  await page.getByRole('link', { name: 'Response & Report' }).click();
+  await page.getByRole('tab', { name: 'Report Preview' }).click();
+  await expect(previewFrame).toHaveAttribute('src', firstBlobSrc);
 
   const downloadPromise = page.waitForEvent('download');
-  await page.getByRole('button', { name: 'Download detailed PDF' }).click();
+  await page.getByRole('button', { name: 'Download previewed detailed PDF' }).click();
   const dl = await downloadPromise;
   expect(dl.suggestedFilename()).toContain('AxiomDFIR_');
   expect(dl.suggestedFilename()).toContain('.pdf');
 
   await page.route('**/api/cases/*/report*', (route) => route.abort());
-  await page.getByRole('button', { name: 'Download summary PDF' }).click();
+  await page.getByRole('button', { name: 'Generate & download summary PDF' }).click();
   await expect(page.getByText(/Could not download the report/i)).toBeVisible();
 
   expect(consoleErrors).toEqual([]);
@@ -163,6 +171,11 @@ test('research can select a scenario and export results', async ({ page }) => {
   const downloadPromise = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Export JSON' }).click();
   expect((await downloadPromise).suggestedFilename()).toBe('axiom-research.json');
+
+  // Execute a genuine backend variation from catalog
+  const unavailRow = page.locator('tbody tr', { hasText: 'Variation: Auth Unavailable (Authorized Backup)' });
+  await unavailRow.getByRole('button', { name: 'Run variation' }).click();
+  await expect(page.getByText(/Executed variation:\s*Variation: Auth Unavailable/i)).toBeVisible();
 });
 
 test('unavailable backend shows a recoverable error', async ({ page }) => {
@@ -170,5 +183,6 @@ test('unavailable backend shows a recoverable error', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByText('Network Error')).toBeVisible();
   await expect(page.getByRole('status').filter({ hasText: 'Backend unavailable' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Case Overview' })).toBeVisible();
 });

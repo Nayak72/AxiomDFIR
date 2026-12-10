@@ -18,23 +18,45 @@ export function InvestigationProvider({ children }) {
   const [connection, setConnection] = useState('checking');
   const [toast, setToast] = useState('');
   const [inspector, setInspector] = useState(null);
-  const [modal, setModal] = useState(null); // { type: 'create_case' | 'register_evidence' | 'recover_evidence' | 'lab_tools', payload?: any }
-  const [reportSnapshot, setReportSnapshot] = useState(null);
+  const [modal, setModal] = useState(null);
+  const [reportSnapshot, setReportSnapshotState] = useState(null);
 
   const generation = useRef(0);
   const activeIdRef = useRef(id);
+  const snapshotRef = useRef(null);
+
+  const setReportSnapshot = useCallback((next) => {
+    const prev = snapshotRef.current;
+    if (prev?.objectUrl && prev.objectUrl !== next?.objectUrl) {
+      URL.revokeObjectURL(prev.objectUrl);
+    }
+    snapshotRef.current = next;
+    setReportSnapshotState(next);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (snapshotRef.current?.objectUrl) {
+        URL.revokeObjectURL(snapshotRef.current.objectUrl);
+      }
+    };
+  }, []);
 
   const refresh = useCallback(() => setRev((x) => x + 1), []);
 
-  const setId = useCallback((nextId) => {
-    activeIdRef.current = nextId;
-    localStorage.setItem('axiom-case', nextId || '');
-    setInspector(null);
-    setReportSnapshot(null);
-    setWorkspace(null);
-    setError('');
-    setIdState(nextId);
-  }, []);
+  const setId = useCallback(
+    (nextId) => {
+      activeIdRef.current = nextId;
+      localStorage.setItem('axiom-case', nextId || '');
+      setModal(null);
+      setInspector(null);
+      setReportSnapshot(null);
+      setWorkspace(null);
+      setError('');
+      setIdState(nextId);
+    },
+    [setReportSnapshot]
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -42,7 +64,7 @@ export function InvestigationProvider({ children }) {
       .then((r) => setScenarios(r.data))
       .catch(() => {});
     return () => controller.abort();
-  }, []);
+  }, [rev]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -99,23 +121,34 @@ export function InvestigationProvider({ children }) {
     };
   }, [id, rev, setId]);
 
-  const act = useCallback(async (fn, successMsg = 'Action completed.') => {
-    if (mutating) return null;
-    try {
-      setMutating(true);
-      setError('');
-      setToast('');
-      const res = await fn();
-      if (successMsg) setToast(successMsg);
-      refresh();
-      return res;
-    } catch (e) {
-      setError(e.response?.data?.detail?.message || e.message);
-      return null;
-    } finally {
-      setMutating(false);
-    }
-  }, [mutating, refresh]);
+  const act = useCallback(
+    async (fn, successMsg = 'Action completed.') => {
+      if (mutating) return null;
+      const startedCaseId = activeIdRef.current;
+      try {
+        setMutating(true);
+        setError('');
+        setToast('');
+        const res = await fn();
+        if (activeIdRef.current === startedCaseId) {
+          if (successMsg) setToast(successMsg);
+          refresh();
+        } else {
+          // Case changed while mutation was in flight; refresh list cleanly without overwriting new case messages
+          refresh();
+        }
+        return res;
+      } catch (e) {
+        if (activeIdRef.current === startedCaseId) {
+          setError(e.response?.data?.detail?.message || e.message);
+        }
+        return null;
+      } finally {
+        setMutating(false);
+      }
+    },
+    [mutating, refresh]
+  );
 
   const openInspector = useCallback((type, data) => {
     setInspector({ type, data });
@@ -125,16 +158,25 @@ export function InvestigationProvider({ children }) {
     setInspector(null);
   }, []);
 
-  const openEvidenceById = useCallback((evidenceId) => {
-    const item = workspace?.evidence?.find((e) => e.id === evidenceId);
-    if (item) {
-      setInspector({ type: 'evidence', data: item });
-    }
-  }, [workspace]);
+  const openEvidenceById = useCallback(
+    (evidenceId) => {
+      const item = workspace?.evidence?.find((e) => e.id === evidenceId);
+      if (item) {
+        setInspector({ type: 'evidence', data: item });
+      }
+    },
+    [workspace]
+  );
 
   const openCreateCase = useCallback(() => setModal({ type: 'create_case' }), []);
-  const openRegisterModal = useCallback((sourceType = 'network') => setModal({ type: 'register_evidence', payload: { sourceType } }), []);
-  const openRecoverModal = useCallback((evidenceItem) => setModal({ type: 'recover_evidence', payload: evidenceItem }), []);
+  const openRegisterModal = useCallback(
+    (sourceType = 'network') => setModal({ type: 'register_evidence', payload: { sourceType } }),
+    []
+  );
+  const openRecoverModal = useCallback(
+    (evidenceItem) => setModal({ type: 'recover_evidence', payload: evidenceItem }),
+    []
+  );
   const openLabTools = useCallback(() => setModal({ type: 'lab_tools' }), []);
   const closeModal = useCallback(() => setModal(null), []);
 

@@ -28,7 +28,8 @@ def test_integrity_failure_invalidates_reasoning_and_review():
  from main import getev, path
  case=client.post('/api/demo/load',json={'scenario_id':'contradictory_evidence'}).json(); cid=case['id']
  client.post(f'/api/demo/{cid}/release-evidence',json={'source_type':'authentication'})
- client.post(f'/api/cases/{cid}/review',json={'conclusion':'inconclusive','notes':'Needs more evidence'})
+ rev=client.get(f'/api/cases/{cid}/investigation').json()['assessment_revision']
+ assert client.post(f'/api/cases/{cid}/review',json={'conclusion':'inconclusive','notes':'Needs more evidence','assessment_revision':rev}).status_code==200
  evidence=client.get(f'/api/cases/{cid}/evidence').json()
  auth=next(e for e in evidence if e['source_type']=='authentication')
  target=path(getev(auth['id'])); target.write_bytes(target.read_bytes()+b'changed')
@@ -52,7 +53,8 @@ def test_empty_and_tied_models_do_not_name_a_leader():
  assert result['leading_hypothesis'] is None and result['leading_hypotheses']==[]
  plan=client.post(f'/api/cases/{cid}/response',json={}).json()
  assert not any('account protection' in action for action in plan['actions'])
- assert client.post(f'/api/cases/{cid}/review',json={'conclusion':'account_compromise','notes':'unsupported'}).status_code==400
+ assert client.post(f'/api/cases/{cid}/review',json={'conclusion':'account_compromise','notes':'missing rev'}).status_code==422
+ assert client.post(f'/api/cases/{cid}/review',json={'conclusion':'account_compromise','notes':'unsupported','assessment_revision':result['assessment_revision']}).status_code==400
  demo=client.post('/api/demo/load',json={'scenario_id':'incomplete_evidence'}).json()
  result=client.get(f'/api/cases/{demo["id"]}/investigation').json()
  assert result['leading_hypothesis'] is None
@@ -167,9 +169,10 @@ def test_review_history_acknowledgment_and_checklist():
  case=client.post('/api/demo/load',json={'scenario_id':'contradictory_evidence'}).json(); cid=case['id']
  client.post(f'/api/demo/{cid}/release-evidence',json={'source_type':'authentication'})
  client.post(f'/api/demo/{cid}/release-evidence',json={'source_type':'file_activity'})
- first=client.post(f'/api/cases/{cid}/review',json={'conclusion':'inconclusive','notes':'More evidence required','contradiction_acknowledgment':'Backup and authentication disagree.'})
+ inv_rev=client.get(f'/api/cases/{cid}/investigation').json()['assessment_revision']
+ first=client.post(f'/api/cases/{cid}/review',json={'conclusion':'inconclusive','notes':'More evidence required','contradiction_acknowledgment':'Backup and authentication disagree.','assessment_revision':inv_rev})
  assert first.status_code==200
- second=client.post(f'/api/cases/{cid}/review',json={'conclusion':'inconclusive','notes':'Reviewed again'})
+ second=client.post(f'/api/cases/{cid}/review',json={'conclusion':'inconclusive','notes':'Reviewed again','assessment_revision':inv_rev})
  assert second.status_code==200 and len(client.get(f'/api/cases/{cid}').json()['case_metadata']['review_history'])==1
  plan=client.post(f'/api/cases/{cid}/response',json={'ongoing_harm':True}).json()
  assert plan['priority']=='Urgent containment'
@@ -197,7 +200,7 @@ def test_supported_review_records_justified_model_disagreement():
  for source in ('authentication','file_activity'): assert client.post(f'/api/demo/{cid}/release-evidence',json={'source_type':source}).status_code==200
  before=client.get(f'/api/cases/{cid}/investigation').json(); assert before['status']=='READY_FOR_REVIEW'
  evidence=client.get(f'/api/cases/{cid}/evidence').json()[0]['id']
- body={'conclusion':'account_compromise','notes':'Alternative hypothesis merits review','supporting_evidence_ids':[evidence]}
+ body={'conclusion':'account_compromise','notes':'Alternative hypothesis merits review','supporting_evidence_ids':[evidence],'assessment_revision':before['assessment_revision']}
  assert client.post(f'/api/cases/{cid}/review',json=body).status_code==400
  body['disagreement_justification']='The analyst considers a separate account misuse pathway.'
  response=client.post(f'/api/cases/{cid}/review',json=body); assert response.status_code==200
@@ -298,7 +301,8 @@ def test_checkpoint_rechecks_modified_evidence_and_invalidates_state():
  from main import getev,path
  cid=client.post('/api/demo/load',json={'scenario_id':'account_compromise'}).json()['id']
  eid=client.get(f'/api/cases/{cid}/evidence').json()[0]['id']
- client.post(f'/api/cases/{cid}/review',json={'conclusion':'inconclusive','notes':'Initial review'})
+ rev=client.get(f'/api/cases/{cid}/investigation').json()['assessment_revision']
+ client.post(f'/api/cases/{cid}/review',json={'conclusion':'inconclusive','notes':'Initial review','assessment_revision':rev})
  client.post(f'/api/cases/{cid}/response',json={})
  verified_before=client.get(f'/api/evidence/{eid}').json()['verified_at']
  file=path(getev(eid)); file.write_bytes(file.read_bytes()+b'changed')
@@ -482,7 +486,8 @@ def test_long_content_and_integrity_failure_reports():
  up=client.post(f'/api/cases/{cid}/evidence',data=data,files={'file':(long_fname,'\n'.join(rows).encode(),'text/csv')})
  assert up.status_code==200
  eid=up.json()['id']
- client.post(f'/api/cases/{cid}/review',json={'conclusion':'inconclusive','notes':'Investigator note <detail> & summary. '*80})
+ rev_long=client.get(f'/api/cases/{cid}/investigation').json()['assessment_revision']
+ assert client.post(f'/api/cases/{cid}/review',json={'conclusion':'inconclusive','notes':'Investigator note <detail> & summary. '*80,'assessment_revision':rev_long}).status_code==200
  client.post(f'/api/cases/{cid}/response',json={'notes':'Response note with long narrative. '*80})
  for rtype in ('summary','detailed'):
   res=client.get(f'/api/cases/{cid}/report',params={'report_type':rtype})
@@ -538,3 +543,167 @@ def test_all_five_scenarios_end_to_end():
   assert inv['status']==exp_status and inv['leading_hypothesis']==exp_lead
   assert client.get(f'/api/cases/{cid}/report',params={'report_type':'summary'}).content.startswith(b'%PDF')
   assert client.get(f'/api/cases/{cid}/report',params={'report_type':'detailed'}).content.startswith(b'%PDF')
+
+def test_v211_contradiction_specific_evidence_and_mandatory_revision():
+ # 1. Missing or stale assessment_revision
+ demo=client.post('/api/demo/load',json={'scenario_id':'authorized_backup'}).json(); cid=demo['id']
+ for src in ('authentication','file_activity'):
+  assert client.post(f'/api/demo/{cid}/release-evidence',json={'source_type':src}).status_code==200
+ inv=client.get(f'/api/cases/{cid}/investigation').json()
+ assert inv['status']=='QUALIFIED_REVIEW_READY' and inv['leading_hypothesis']=='authorized_backup'
+ evs=client.get(f'/api/cases/{cid}/evidence').json()
+ auth_ev=next(e for e in evs if e['source_type']=='authentication')
+ file_ev=next(e for e in evs if e['source_type']=='file_activity')
+ net_ev=next(e for e in evs if e['source_type']=='network')
+
+ # Missing revision -> 422
+ assert client.post(f'/api/cases/{cid}/review',json={'conclusion':'authorized_backup','notes':'no rev'}).status_code==422
+ # Stale revision -> 409
+ assert client.post(f'/api/cases/{cid}/review',json={'conclusion':'authorized_backup','notes':'stale rev','assessment_revision':'deadbeef0000'}).status_code==409
+
+ # 2. Authentication-only evidence must NOT resolve network:unexpected_network_transfer for authorized_backup
+ bad_disp={
+  'conclusion':'authorized_backup',
+  'notes':'Attempt to explain backup using auth log only.',
+  'assessment_revision':inv['assessment_revision'],
+  'contradiction_dispositions':[{
+   'observation_id':'network:unexpected_network_transfer',
+   'status':'explained_with_supporting_evidence',
+   'explanation':'Auth log shows normal service behavior only.',
+   'related_evidence_ids':[auth_ev['id']],
+  }],
+  'supporting_evidence_ids':[auth_ev['id']],
+ }
+ r_bad=client.post(f'/api/cases/{cid}/review',json=bad_disp)
+ assert r_bad.status_code==400
+
+ # 3. Reviewed-but-unresolved cannot support conclusion
+ unres_disp={
+  'conclusion':'authorized_backup',
+  'notes':'Trying to approve while unresolved.',
+  'assessment_revision':inv['assessment_revision'],
+  'contradiction_dispositions':[{
+   'observation_id':'network:unexpected_network_transfer',
+   'status':'reviewed_unresolved',
+   'explanation':'Still checking transfer target.',
+   'related_evidence_ids':[file_ev['id']],
+  }],
+  'supporting_evidence_ids':[file_ev['id']],
+ }
+ assert client.post(f'/api/cases/{cid}/review',json=unres_disp).status_code==400
+
+ # 4. Proper corroborated backup finding (file_activity + network evidence) permits qualified supported review & leaves posterior untouched
+ good_disp={
+  'conclusion':'authorized_backup',
+  'notes':'Backup completion job and authorization reference corroborate the scheduled transfer window.',
+  'assessment_revision':inv['assessment_revision'],
+  'contradiction_dispositions':[{
+   'observation_id':'network:unexpected_network_transfer',
+   'status':'explained_with_supporting_evidence',
+   'explanation':'Backup log FILE-001 records completed backup job matching destination 198.51.100.20 with authorization reference.',
+   'related_evidence_ids':[file_ev['id'],net_ev['id']],
+  }],
+  'supporting_evidence_ids':[file_ev['id'],net_ev['id']],
+ }
+ r_good=client.post(f'/api/cases/{cid}/review',json=good_disp)
+ assert r_good.status_code==200 and r_good.json()['conclusion']=='authorized_backup'
+ inv_after=client.get(f'/api/cases/{cid}/investigation').json()
+ assert inv_after['posterior']==inv['posterior']
+
+def test_v211_recovery_availability_and_active_hash_uniqueness():
+ from main import getev, path
+ from database import connect
+ cid=client.post('/api/cases',json={'name':'Recovery availability & uniqueness'}).json()['id']
+ net_bytes=b'event_id,timestamp,hostname,source_ip,destination_ip,bytes,direction,expected_transfer\nN1,2026-11-29T09:12:00Z,PC01,192.0.2.10,198.51.100.20,120000000,outbound,false\n'
+ meta={'source_type':'network','source_description':'net','collector':'analyst','acquisition_method':'export','acquired_at':'2026-11-29T10:00:00Z','authorized':'true','synthetic':'true'}
+ up=client.post(f'/api/cases/{cid}/evidence',data=meta,files={'file':('net.csv',net_bytes,'text/csv')}).json()
+ eid=up['id']
+ # Simultaneous/repeated active upload returns existing duplicate, single active DB row
+ dup=client.post(f'/api/cases/{cid}/evidence',data=meta,files={'file':('net.csv',net_bytes,'text/csv')}).json()
+ assert dup['duplicate'] is True
+ with connect() as c:
+  active_rows=c.execute("SELECT COUNT(*) n FROM evidence WHERE case_id=? AND sha256=? AND is_active=1",(cid,up['sha256'])).fetchone()['n']
+  assert active_rows==1
+
+ # Corrupt file on disk & verify
+ target=path(getev(eid)); target.write_bytes(b'corrupted')
+ assert client.post(f'/api/evidence/{eid}/verify').json()['integrity_status']=='HASH_MISMATCH'
+
+ # Mark source unavailable -> recovery without confirmation fails 400
+ assert client.patch(f'/api/cases/{cid}/sources',json={'network':{'available':False,'authorized':True,'cost':4}}).status_code==200
+ rec_base={'collector':'analyst','recovery_method':'Re-acquisition','acquired_at':'2026-11-29T10:05:00Z'}
+ rec_fail=client.post(f'/api/evidence/{eid}/recover',data=rec_base,files={'file':('net.csv',net_bytes,'text/csv')})
+ assert rec_fail.status_code==400
+
+ # Confirm source available -> recovery succeeds and updates availability
+ rec_ok=client.post(f'/api/evidence/{eid}/recover',data={**rec_base,'confirm_source_available':'true'},files={'file':('net.csv',net_bytes,'text/csv')})
+ assert rec_ok.status_code==200 and rec_ok.json()['recovered'] is True
+ assert client.get(f'/api/cases/{cid}').json()['sources']['network']['available'] is True
+
+ # Mark source unauthorized -> recovery blocked 400 even with confirm_source_available
+ new_eid=rec_ok.json()['evidence']['id']
+ path(getev(new_eid)).unlink()
+ client.post(f'/api/evidence/{new_eid}/verify')
+ assert client.patch(f'/api/cases/{cid}/sources',json={'network':{'available':True,'authorized':False,'cost':4}}).status_code==200
+ rec_unauth=client.post(f'/api/evidence/{new_eid}/recover',data={**rec_base,'confirm_source_available':'true'},files={'file':('net.csv',net_bytes,'text/csv')})
+ assert rec_unauth.status_code==400
+
+def test_v211_selective_invalidation_and_category_infogain():
+ from main import getev, path
+ demo=client.post('/api/demo/load',json={'scenario_id':'account_compromise'}).json(); cid=demo['id']
+ for src in ('authentication','file_activity'):
+  assert client.post(f'/api/demo/{cid}/release-evidence',json={'source_type':src}).status_code==200
+ # Add a secondary invalid file inside already-informative network category -> network must NOT be eligible for new EIG acquisition
+ sec_net=b'event_id,timestamp,hostname,source_ip,destination_ip,bytes,direction,expected_transfer\nN99,2026-11-29T09:19:00Z,PC01,192.0.2.10,198.51.100.20,99000,outbound,false\n'
+ meta={'source_type':'network','source_description':'secondary net','collector':'analyst','acquisition_method':'export','acquired_at':'2026-11-29T10:05:00Z','authorized':'true','synthetic':'true'}
+ sec_id=client.post(f'/api/cases/{cid}/evidence',data=meta,files={'file':('sec_net.csv',sec_net,'text/csv')}).json()['id']
+ path(getev(sec_id)).write_bytes(b'corrupted')
+ inv_bad=client.post(f'/api/cases/{cid}/investigate').json()
+ assert inv_bad['source_states']['network']['informative_observation'] is True
+ assert inv_bad['source_states']['network']['recommendation_eligible'] is False
+ assert inv_bad['source_states']['network']['replacement_available'] is True
+
+ # Recover secondary artifact so case has no active integrity failure before recording supported review
+ assert client.post(f'/api/evidence/{sec_id}/recover',data={'collector':'analyst','recovery_method':'Restore backup','acquired_at':'2026-11-29T10:10:00Z'},files={'file':('sec_net.csv',sec_net,'text/csv')}).status_code==200
+ inv=client.post(f'/api/cases/{cid}/investigate').json()
+ auth_ev=next(e for e in client.get(f'/api/cases/{cid}/evidence').json() if e['source_type']=='authentication')
+ rev=client.post(f'/api/cases/{cid}/review',json={'conclusion':'account_compromise','notes':'Supported review','supporting_evidence_ids':[auth_ev['id']],'assessment_revision':inv['assessment_revision']})
+ assert rev.status_code==200 and rev.json()['fresh'] is True
+
+ # Cost-only source update must preserve review freshness
+ s_upd=client.patch(f'/api/cases/{cid}/sources',json={'authentication':{'cost':20},'file_activity':{'cost':15},'network':{'cost':10}})
+ assert s_upd.status_code==200 and client.get(f'/api/cases/{cid}').json()['review']['fresh'] is True
+
+ # Cost-aware ranking toggle only must preserve review freshness
+ c_upd=client.patch(f'/api/cases/{cid}',json={'cost_aware':False})
+ assert c_upd.status_code==200 and c_upd.json()['review']['fresh'] is True
+
+ # Response severity + checklist update marks previous snapshot outdated (409)
+ prev=client.get(f'/api/cases/{cid}/report',params={'report_type':'summary','preview':'true'})
+ snap=prev.headers['x-axiom-snapshot-id']
+ client.post(f'/api/cases/{cid}/response',json={'severity':'high','notes':'Escalated response'})
+ assert client.get(f'/api/cases/{cid}/report',params={'report_type':'summary','snapshot_id':snap}).status_code==409
+
+def test_v211_research_variations_and_abstention_metrics():
+ # Default expanded comparison across 5 scenarios
+ res_default=client.post('/api/research/compare',json={'dataset':'expanded'}).json()
+ assert res_default['rule_version']=='2.1.1'
+ m_v2=res_default['metrics']['adaptive_v2']
+ assert m_v2['appropriate_abstentions']==3 and m_v2['unnecessary_abstentions']==0
+ contra_row=next(r for r in res_default['results'] if r['scenario']=='contradictory_evidence' and r['strategy']=='adaptive_v2')
+ assert contra_row['expected_sufficient'] is False and contra_row['abstention_classification']=='appropriate_abstention'
+
+ # Genuine variation execution in memory
+ r_hc=client.post('/api/research/compare',json={'variation_id':'var_high_cost_auth'}).json()
+ assert r_hc['applied_variation']['variation_id']=='var_high_cost_auth'
+ assert r_hc['metrics']['adaptive_v2']['estimated_cost']>0
+
+ r_unavail=client.post('/api/research/compare',json={'variation_id':'var_auth_unavailable'}).json()
+ for row in r_unavail['results']:
+  assert 'authentication' not in row['collection_order']
+
+ r_miss=client.post('/api/research/compare',json={'variation_id':'var_missing_baseline'}).json()
+ v2_miss=next(r for r in r_miss['results'] if r['strategy']=='adaptive_v2')
+ # Stripping baseline flags yields unknown observations -> expected_sufficient=False & appropriate_abstention
+ assert v2_miss['expected_sufficient'] is False
+ assert v2_miss['outcome']=='inconclusive' and v2_miss['abstention_classification']=='appropriate_abstention'

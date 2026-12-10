@@ -26,3 +26,15 @@ def init():
   if 'recovery_method' not in columns: c.execute('ALTER TABLE evidence ADD COLUMN recovery_method TEXT')
   if 'recovered_by' not in columns: c.execute('ALTER TABLE evidence ADD COLUMN recovered_by TEXT')
   c.execute('CREATE INDEX IF NOT EXISTS idx_evidence_case_sha ON evidence(case_id, sha256, is_active)')
+  # Safely deactivate any legacy duplicate active copies before enforcing partial unique active hash constraint
+  dups = c.execute(
+      'SELECT id, case_id, sha256 FROM evidence WHERE is_active=1 ORDER BY uploaded_at, rowid'
+  ).fetchall()
+  seen_active = set()
+  for row in dups:
+   key = (row['case_id'], row['sha256'])
+   if key in seen_active:
+    c.execute('UPDATE evidence SET is_active=0 WHERE id=?', (row['id'],))
+   else:
+    seen_active.add(key)
+  c.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_evidence_unique_active_sha ON evidence(case_id, sha256) WHERE is_active=1')

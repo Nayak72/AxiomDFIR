@@ -30,3 +30,21 @@ In V2.1, `research()` invokes the exact same `classify_event_relevance()` and `o
 - **Adaptive V2**: 13 sources, 52 modeled minutes, 2/5 correct, 0/5 incorrect, 3/5 inconclusive (`0` premature stops).
 
 Note on `datasets_original`: Because `datasets_original` (preserved untouched for historical V1 reference) omits `expected_activity` on interactive file reads, V2.1's honest three-state baseline reasoning classifies those omitted baselines as `unknown` rather than treating missing context as suspicious. Additional experimental parameter variations are exposed via `/api/research/variations`.
+
+## V2.1.1 abstention semantics & variation execution
+
+In V2.1.1 (`rule_version: "2.1.1"`), evaluation metrics separate `ground_truth`, `expected_sufficient` (whether full available fixtures satisfy `>= 80%` support, `>= 2` informative categories, and `0` contradictions), `appropriate_abstentions`, and `unnecessary_abstentions`:
+
+| Strategy | Sources | Modeled Cost | Correct | Incorrect | Inconclusive | Appropriate Abstentions | Unnecessary Abstentions | Premature Stops | Cost Reduction |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Exhaustive | 13 | 52 min | 2/5 | 0/5 | 3/5 | 3 | 0 | 0 | 0.0% |
+| Static | 13 | 52 min | 2/5 | 0/5 | 3/5 | 3 | 0 | 0 | 0.0% |
+| Adaptive V1 | 11 | 42 min | 2/5 | 1/5 | 2/5 | 2 | 0 | 1 | 19.2% |
+| Adaptive V2 | 13 | 52 min | 2/5 | 0/5 | 3/5 | 3 | 0 | 0 | 0.0% |
+
+Honest interpretation: on these 5 default scenarios (`support_threshold=0.80`), `adaptive_v2` prevents `adaptive_v1`'s premature wrong conclusion in `contradictory_evidence` (`appropriate_abstentions: 3` vs `2`) by requiring `file_activity` corroboration after observing `unexpected_network_transfer`, while incurring the same modeled collection cost (52 minutes across 13 sources) as `exhaustive` and `static`.
+
+`POST /api/research/compare` also executes documented `variation_id` runs (`var_high_cost_auth`, `var_auth_unavailable`, `var_missing_baseline`) in isolated memory without mutating any fixture CSVs:
+- `var_high_cost_auth`: increases `authentication` modeled cost to 25 minutes on `account_compromise` to contrast cost-aware vs pure information-gain ranking.
+- `var_auth_unavailable`: disables `authentication` availability on `authorized_backup` so no strategy can acquire authentication records.
+- `var_missing_baseline`: strips `expected_transfer`, `source_known`, and `expected_activity` in memory on `account_compromise`, leaving insufficient informative sources and yielding `inconclusive` (`appropriate_abstention`).

@@ -10,4 +10,6 @@ The posterior likelihoods and collection costs are illustrative rather than empi
 
 Integrity verification occurs at meaningful checkpoints (registration, explicit verification, investigation recalculation, review/response generation, and report generation) rather than on every routine read. A file can still change on disk immediately after a checkpoint check; continuous filesystem monitoring is out of scope.
 
-Automated Playwright accessibility, keyboard, and multi-viewport workflow checks cover primary flows, while formal independent forensic validation, manual assistive-technology testing, and external security assessment remain future work.
+Review submissions require the current `assessment_revision` (returning HTTP 409 Conflict when stale or HTTP 422 when missing) and validate contradiction-specific supporting evidence references against active, verified findings in the same case. An active-copy partial unique SQLite index (`WHERE is_active = 1`) prevents duplicate active SHA-256 registrations while preserving historical superseded records. Report preview and download bind strictly to a verified `snapshot_id` matching the current `workspace_revision` and report type.
+
+Automated Playwright accessibility, keyboard, and multi-viewport workflow checks (`Chromium` across `1366x768`, `1440x900`, `1920x1080`, and `390x844`) cover primary flows; WebKit is excluded on hosts missing system ICU libraries (`libicu74`), and formal independent forensic validation, manual assistive-technology testing, and external security assessment remain future work.

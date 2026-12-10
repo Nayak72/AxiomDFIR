@@ -295,7 +295,7 @@
 
 /* Contextual Inspector */
 .inspector-pane {
-  width: 345px;
+  width: 380px;
   flex: none;
   background: var(--bg-sidebar);
   border-left: 1px solid var(--border-default);
@@ -304,6 +304,16 @@
   max-height: calc(100vh - 80px);
   position: sticky;
   top: 52px;
+}
+
+.inspector-pane .tabs-bar {
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.inspector-pane .tab-btn {
+  padding: 6px 8px;
+  font-size: 12px;
 }
 
 .inspector-header {
@@ -318,7 +328,9 @@
 
 .inspector-body {
   padding: 12px 14px;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overflow-wrap: anywhere;
   display: grid;
   gap: 12px;
   align-content: start;
@@ -567,9 +579,25 @@
   }
 }
 
-@media (max-width: 600px) {
+@media (max-width: 640px) {
   .top-toolbar {
-    padding: 0 8px;
+    height: auto;
+    min-height: 48px;
+    padding: 6px 10px;
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .toolbar-left,
+  .toolbar-right {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 6px;
+  }
+  .case-select {
+    width: auto;
+    flex: 1;
+    max-width: none;
   }
   .case-breadcrumb,
   .toolbar-divider {

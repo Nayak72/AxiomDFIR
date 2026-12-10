@@ -1,10 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { API_BASE, api } from '../services/api.js';
 import { useInvestigation } from '../context/InvestigationContext.jsx';
 import { StatusBadge } from '../components/common/StatusBadge.jsx';
 import { HelpTip } from '../components/common/HelpTip.jsx';
-import { formatUtc, label, leadingText, pct } from '../utils/format.js';
+import { formatUtc, label, leadingText } from '../utils/format.js';
 
 export default function ResponseReport() {
   const {
@@ -20,15 +20,14 @@ export default function ResponseReport() {
   const [params] = useSearchParams();
   const [tab, setTab] = useState(() => params.get('tab') || 'response');
 
-  // Response planning form state (restored from saved case/response!)
   const [respForm, setRespForm] = useState({
     severity: 'medium',
     ongoing_harm: false,
     volatile_evidence_available: false,
     notes: '',
   });
+  const [respUnsaved, setRespUnsaved] = useState(false);
 
-  // Review state
   const [reviewForm, setReviewForm] = useState({
     conclusion: 'inconclusive',
     notes: '',
@@ -37,12 +36,15 @@ export default function ResponseReport() {
     supporting_evidence_ids: [],
   });
   const [dispositions, setDispositions] = useState({});
+  const [reviewUnsaved, setReviewUnsaved] = useState(false);
 
-  // Report preview state
   const [reportType, setReportType] = useState('detailed');
   const [previewZoom, setPreviewZoom] = useState('fit');
   const [previewBusy, setPreviewBusy] = useState(false);
   const [reportError, setReportError] = useState('');
+
+  const lastCaseIdRef = useRef(null);
+  const lastCaseSeverityRef = useRef(null);
 
   useEffect(() => {
     const requested = params.get('tab');
@@ -51,10 +53,13 @@ export default function ResponseReport() {
     }
   }, [params]);
 
-  // Restore saved case-specific response & review forms whenever case changes or workspace reloads
+  // Restore saved case-specific forms on case switch; preserve unsaved edits on ordinary same-case refreshes
   useEffect(() => {
     if (!workspace) {
+      lastCaseIdRef.current = null;
+      lastCaseSeverityRef.current = null;
       setRespForm({ severity: 'medium', ongoing_harm: false, volatile_evidence_available: false, notes: '' });
+      setRespUnsaved(false);
       setReviewForm({
         conclusion: 'inconclusive',
         notes: '',
@@ -63,71 +68,88 @@ export default function ResponseReport() {
         supporting_evidence_ids: [],
       });
       setDispositions({});
+      setReviewUnsaved(false);
       return;
     }
-    const savedResp = workspace.response;
+
     const caseSeverity = workspace.case?.case_metadata?.severity || 'medium';
-    if (savedResp?.inputs) {
-      setRespForm({
-        severity: savedResp.inputs.severity || caseSeverity,
-        ongoing_harm: Boolean(savedResp.inputs.ongoing_harm),
-        volatile_evidence_available: Boolean(savedResp.inputs.volatile_evidence_available),
-        notes: savedResp.inputs.notes || '',
-      });
-    } else {
+    const savedResp = workspace.response;
+    const savedRev = workspace.review;
+    const isCaseSwitch = lastCaseIdRef.current !== id;
+
+    if (isCaseSwitch) {
+      lastCaseIdRef.current = id;
+      lastCaseSeverityRef.current = caseSeverity;
+      // Authoritative severity always comes from case_metadata.severity after a case severity change
       setRespForm({
         severity: caseSeverity,
-        ongoing_harm: false,
-        volatile_evidence_available: false,
-        notes: '',
+        ongoing_harm: Boolean(savedResp?.inputs?.ongoing_harm),
+        volatile_evidence_available: Boolean(savedResp?.inputs?.volatile_evidence_available),
+        notes: savedResp?.inputs?.notes || '',
       });
-    }
+      setRespUnsaved(false);
 
-    const savedRev = workspace.review;
-    if (savedRev) {
-      setReviewForm({
-        conclusion: savedRev.conclusion || 'inconclusive',
-        notes: savedRev.notes || '',
-        disagreement_justification: savedRev.disagreement_justification || '',
-        contradiction_acknowledgment: savedRev.contradiction_acknowledgment || '',
-        supporting_evidence_ids: savedRev.supporting_evidence_ids || [],
-      });
-      const dispMap = {};
-      for (const d of savedRev.contradiction_dispositions || []) {
-        dispMap[d.observation_id] = {
-          status: d.status,
-          related_evidence_ids: d.related_evidence_ids || [],
-          explanation: d.explanation || '',
-          investigator_notes: d.investigator_notes || '',
-        };
+      if (savedRev) {
+        setReviewForm({
+          conclusion: savedRev.conclusion || 'inconclusive',
+          notes: savedRev.notes || '',
+          disagreement_justification: savedRev.disagreement_justification || '',
+          contradiction_acknowledgment: savedRev.contradiction_acknowledgment || '',
+          supporting_evidence_ids: savedRev.supporting_evidence_ids || [],
+        });
+        const dispMap = {};
+        for (const d of savedRev.contradiction_dispositions || []) {
+          dispMap[d.observation_id] = {
+            status: d.status,
+            related_evidence_ids: d.related_evidence_ids || [],
+            explanation: d.explanation || '',
+            investigator_notes: d.investigator_notes || '',
+          };
+        }
+        setDispositions(dispMap);
+      } else {
+        setReviewForm({
+          conclusion: 'inconclusive',
+          notes: '',
+          disagreement_justification: '',
+          contradiction_acknowledgment: '',
+          supporting_evidence_ids: [],
+        });
+        setDispositions({});
       }
-      setDispositions(dispMap);
+      setReviewUnsaved(false);
     } else {
-      setReviewForm({
-        conclusion: 'inconclusive',
-        notes: '',
-        disagreement_justification: '',
-        contradiction_acknowledgment: '',
-        supporting_evidence_ids: [],
-      });
-      setDispositions({});
-    }
-  }, [id, workspace?.workspace_revision]);
-
-  // Clean up object URL on unmount or snapshot replacement
-  useEffect(() => {
-    return () => {
-      if (reportSnapshot?.objectUrl) {
-        URL.revokeObjectURL(reportSnapshot.objectUrl);
+      // Same case refresh: update authoritative severity if backend severity changed, but keep unsaved text edits
+      if (lastCaseSeverityRef.current !== caseSeverity) {
+        lastCaseSeverityRef.current = caseSeverity;
+        setRespForm((prev) => ({ ...prev, severity: caseSeverity }));
+      } else if (!respUnsaved && savedResp?.inputs) {
+        setRespForm({
+          severity: caseSeverity,
+          ongoing_harm: Boolean(savedResp.inputs.ongoing_harm),
+          volatile_evidence_available: Boolean(savedResp.inputs.volatile_evidence_available),
+          notes: savedResp.inputs.notes || '',
+        });
       }
-    };
-  }, [reportSnapshot?.objectUrl]);
+      if (!reviewUnsaved && savedRev) {
+        setReviewForm({
+          conclusion: savedRev.conclusion || 'inconclusive',
+          notes: savedRev.notes || '',
+          disagreement_justification: savedRev.disagreement_justification || '',
+          contradiction_acknowledgment: savedRev.contradiction_acknowledgment || '',
+          supporting_evidence_ids: savedRev.supporting_evidence_ids || [],
+        });
+      }
+    }
+  }, [id, workspace, respUnsaved, reviewUnsaved]);
 
   if (!id || !workspace) {
     return (
       <div className="section-block">
         <h2>Response &amp; Report</h2>
-        <p className="muted" style={{ marginTop: 4 }}>Select a case to plan advisory response actions, review findings, and preview reports.</p>
+        <p className="muted" style={{ marginTop: 4 }}>
+          Select a case to plan advisory response actions, review findings, and preview reports.
+        </p>
       </div>
     );
   }
@@ -136,26 +158,32 @@ export default function ResponseReport() {
   const savedResponse = workspace.response;
   const savedReview = workspace.review;
   const reviewHistory = workspace.case?.case_metadata?.review_history || [];
-  const activeVerifiedEv = (workspace.evidence || []).filter((e) => e.is_active && e.integrity_status === 'VERIFIED');
+  const activeVerifiedEv = (workspace.evidence || []).filter(
+    (e) => e.is_active && e.integrity_status === 'VERIFIED'
+  );
   const contradictions = (assessment.matrix || []).filter((m) => m.contradiction);
 
-  const respDirty = Boolean(
+  const respDiffersFromSaved = Boolean(
     savedResponse?.inputs &&
       (savedResponse.inputs.severity !== respForm.severity ||
         Boolean(savedResponse.inputs.ongoing_harm) !== Boolean(respForm.ongoing_harm) ||
-        Boolean(savedResponse.inputs.volatile_evidence_available) !== Boolean(respForm.volatile_evidence_available) ||
+        Boolean(savedResponse.inputs.volatile_evidence_available) !==
+          Boolean(respForm.volatile_evidence_available) ||
         (savedResponse.inputs.notes || '') !== respForm.notes)
   );
+  const responseOutdated = Boolean(savedResponse && (savedResponse.fresh === false || respDiffersFromSaved));
 
-  const currentReviewFreshness = savedReview && savedReview.fresh !== false ? 'reviewed' : savedReview ? 'outdated' : 'unreviewed';
-  const snapshotOutdated = Boolean(
-    reportSnapshot &&
-      (reportSnapshot.caseId !== id ||
-        reportSnapshot.reportType !== reportType ||
-        reportSnapshot.assessmentRevision !== assessment.assessment_revision ||
-        reportSnapshot.workspaceRevision !== workspace.workspace_revision ||
-        reportSnapshot.reviewFreshness !== currentReviewFreshness)
+  const currentReviewFreshness =
+    savedReview && savedReview.fresh !== false ? 'reviewed' : savedReview ? 'outdated' : 'unreviewed';
+  const snapshotForThisCase = reportSnapshot && reportSnapshot.caseId === id ? reportSnapshot : null;
+  const snapshotTypeMismatch = Boolean(snapshotForThisCase && snapshotForThisCase.reportType !== reportType);
+  const snapshotStale = Boolean(
+    snapshotForThisCase &&
+      (snapshotForThisCase.assessmentRevision !== assessment.assessment_revision ||
+        snapshotForThisCase.workspaceRevision !== workspace.workspace_revision ||
+        snapshotForThisCase.reviewFreshness !== currentReviewFreshness)
   );
+  const hasCurrentMatchingPreview = Boolean(snapshotForThisCase && !snapshotTypeMismatch && !snapshotStale);
 
   const loadPreview = async (typeToLoad = reportType) => {
     try {
@@ -168,7 +196,6 @@ export default function ResponseReport() {
       if (!res.headers['content-type']?.includes('application/pdf')) {
         throw new Error('Unexpected report format');
       }
-      if (reportSnapshot?.objectUrl) URL.revokeObjectURL(reportSnapshot.objectUrl);
       const objectUrl = URL.createObjectURL(res.data);
       const snapId = res.headers['x-axiom-snapshot-id'];
       const integrityChanged = res.headers['x-axiom-integrity-changed'] === 'true';
@@ -186,25 +213,24 @@ export default function ResponseReport() {
       if (integrityChanged) {
         refresh();
       }
-    } catch (e) {
+    } catch {
       setReportError('Could not generate report preview. Check the backend connection and try again.');
     } finally {
       setPreviewBusy(false);
     }
   };
 
-  const downloadReport = async (typeToDownload = reportType) => {
+  const downloadReport = async (typeToDownload = reportType, requireSnapshot = false) => {
     try {
       setReportError('');
-      const canReuse =
-        reportSnapshot &&
-        reportSnapshot.caseId === id &&
-        reportSnapshot.reportType === typeToDownload &&
-        !snapshotOutdated &&
-        reportSnapshot.snapshotId;
-
       const paramsObj = { report_type: typeToDownload };
-      if (canReuse) paramsObj.snapshot_id = reportSnapshot.snapshotId;
+      if (requireSnapshot) {
+        if (!hasCurrentMatchingPreview) {
+          setReportError('Preview is outdated or does not match selected type. Refresh preview first.');
+          return;
+        }
+        paramsObj.snapshot_id = snapshotForThisCase.snapshotId;
+      }
 
       const res = await api.get(`/cases/${id}/report`, {
         params: paramsObj,
@@ -226,7 +252,20 @@ export default function ResponseReport() {
         refresh();
       }
     } catch (e) {
-      setReportError(e.response?.data?.detail?.message || 'Could not download the report. Check the backend connection and try again.');
+      if (e.response?.status === 409) {
+        refresh();
+        setReportError('Displayed preview snapshot became outdated; click Refresh preview before downloading.');
+      } else {
+        setReportError('Could not download the report. Check the backend connection and try again.');
+      }
+    }
+  };
+
+  const submitResponse = async (e) => {
+    e.preventDefault();
+    const res = await act(() => api.post(`/cases/${id}/response`, respForm), 'Response recommendations generated.');
+    if (res) {
+      setRespUnsaved(false);
     }
   };
 
@@ -242,7 +281,7 @@ export default function ResponseReport() {
         investigator_notes: d.investigator_notes || '',
       };
     });
-    await act(
+    const res = await act(
       () =>
         api.post(`/cases/${id}/review`, {
           ...reviewForm,
@@ -251,6 +290,9 @@ export default function ResponseReport() {
         }),
       'Investigator review recorded.'
     );
+    if (res) {
+      setReviewUnsaved(false);
+    }
   };
 
   return (
@@ -302,23 +344,21 @@ export default function ResponseReport() {
           <section className="section-block">
             <div className="section-header">
               <div>
-                <h2>Incident conditions (advisory only)</h2>
-                <p>Inputs restore per case; recommendations never execute infrastructure changes.</p>
+                <h2>Current incident conditions (advisory only)</h2>
+                <p>Severity synchronizes with case metadata; recommendations never execute infrastructure changes.</p>
               </div>
+              {respUnsaved && <StatusBadge value="Unsaved edits" tone="warning" />}
             </div>
-            <form
-              className="form-grid"
-              onSubmit={(e) => {
-                e.preventDefault();
-                act(() => api.post(`/cases/${id}/response`, respForm), 'Response recommendations generated.');
-              }}
-            >
+            <form className="form-grid" onSubmit={submitResponse}>
               <label className="field">
                 <span>Incident severity</span>
                 <select
                   className="select"
                   value={respForm.severity}
-                  onChange={(e) => setRespForm({ ...respForm, severity: e.target.value })}
+                  onChange={(e) => {
+                    setRespUnsaved(true);
+                    setRespForm({ ...respForm, severity: e.target.value });
+                  }}
                 >
                   <option value="low">Low</option>
                   <option value="medium">Medium</option>
@@ -329,7 +369,10 @@ export default function ResponseReport() {
                 <input
                   type="checkbox"
                   checked={respForm.ongoing_harm}
-                  onChange={(e) => setRespForm({ ...respForm, ongoing_harm: e.target.checked })}
+                  onChange={(e) => {
+                    setRespUnsaved(true);
+                    setRespForm({ ...respForm, ongoing_harm: e.target.checked });
+                  }}
                 />
                 Ongoing harmful activity (containment takes precedence)
               </label>
@@ -337,7 +380,10 @@ export default function ResponseReport() {
                 <input
                   type="checkbox"
                   checked={respForm.volatile_evidence_available}
-                  onChange={(e) => setRespForm({ ...respForm, volatile_evidence_available: e.target.checked })}
+                  onChange={(e) => {
+                    setRespUnsaved(true);
+                    setRespForm({ ...respForm, volatile_evidence_available: e.target.checked });
+                  }}
                 />
                 Volatile evidence available
               </label>
@@ -348,12 +394,24 @@ export default function ResponseReport() {
                   rows="3"
                   maxLength={4000}
                   value={respForm.notes}
-                  onChange={(e) => setRespForm({ ...respForm, notes: e.target.value })}
+                  onChange={(e) => {
+                    setRespUnsaved(true);
+                    setRespForm({ ...respForm, notes: e.target.value });
+                  }}
                 />
               </label>
-              {respDirty && (
+              {responseOutdated && (
                 <div className="notice-bar warning">
-                  Unsaved condition edits differ from the current plan. Regenerate recommendations to apply them.
+                  <div>
+                    <strong>Saved plan is outdated.</strong>{' '}
+                    {savedResponse?.inputs && (
+                      <span>
+                        Generated under: severity={savedResponse.inputs.severity}, ongoing_harm=
+                        {String(savedResponse.inputs.ongoing_harm)}.
+                      </span>
+                    )}{' '}
+                    Regenerate recommendations to match current conditions.
+                  </div>
                 </div>
               )}
               <div>
@@ -372,8 +430,8 @@ export default function ResponseReport() {
               </div>
               {savedResponse && (
                 <StatusBadge
-                  value={savedResponse.fresh === false || respDirty ? 'Outdated' : 'Current'}
-                  tone={savedResponse.fresh === false || respDirty ? 'warning' : 'success'}
+                  value={responseOutdated ? 'Outdated plan' : 'Current plan'}
+                  tone={responseOutdated ? 'warning' : 'success'}
                 />
               )}
             </div>
@@ -382,7 +440,13 @@ export default function ResponseReport() {
             ) : (
               <div style={{ display: 'grid', gap: 8 }}>
                 <div className="notice-bar info">
-                  <strong>Priority: {savedResponse.priority}</strong>
+                  <div>
+                    <strong>Priority: {savedResponse.priority}</strong>
+                    <div className="muted" style={{ fontSize: 11 }}>
+                      Historical plan inputs: severity={savedResponse.inputs?.severity}, ongoing_harm=
+                      {String(savedResponse.inputs?.ongoing_harm)} · Generated {formatUtc(savedResponse.generated_at)}
+                    </div>
+                  </div>
                   {savedResponse.stale_reason && <span>{savedResponse.stale_reason}</span>}
                 </div>
                 {savedResponse.warnings?.map((w, i) => (
@@ -463,12 +527,13 @@ export default function ResponseReport() {
               <div>
                 <h2>Investigator conclusion &amp; contradiction dispositions</h2>
                 <p>
-                  Model: {leadingText(assessment)} · {label(assessment.status)} · Rev <span className="mono">{assessment.assessment_revision}</span>
+                  Model: {leadingText(assessment)} · {label(assessment.status)} · Rev{' '}
+                  <span className="mono">{assessment.assessment_revision}</span>
                 </p>
               </div>
               <HelpTip
                 label="Explain review conclusion"
-                text="Supported conclusions require sufficient reviewed evidence and documented resolution of any contradictions using relevant verified evidence."
+                text="Supported conclusions require sufficient reviewed evidence and documented resolution of any contradictions using contradiction-specific verified evidence."
               />
             </div>
 
@@ -476,7 +541,7 @@ export default function ResponseReport() {
               {contradictions.length > 0 && (
                 <div style={{ display: 'grid', gap: 8 }}>
                   <div className="notice-bar warning">
-                    Active contradictions detected. Resolving a contradiction for a supported conclusion requires an explanation and relevant verified evidence.
+                    Active contradictions detected. Resolving a contradiction for a supported conclusion requires citing the specific explanatory finding evidence (e.g., corroborated backup records for unexpected transfer).
                   </div>
                   {contradictions.map((m) => {
                     const current = dispositions[m.observation_id] || {
@@ -485,8 +550,10 @@ export default function ResponseReport() {
                       explanation: '',
                       investigator_notes: '',
                     };
-                    const setField = (patch) =>
+                    const setField = (patch) => {
+                      setReviewUnsaved(true);
                       setDispositions({ ...dispositions, [m.observation_id]: { ...current, ...patch } });
+                    };
                     return (
                       <div key={m.observation_id} className="section-block" style={{ padding: 10, display: 'grid', gap: 8 }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -495,11 +562,7 @@ export default function ResponseReport() {
                         </div>
                         <label className="field">
                           <span>Disposition status</span>
-                          <select
-                            className="select"
-                            value={current.status}
-                            onChange={(e) => setField({ status: e.target.value })}
-                          >
+                          <select className="select" value={current.status} onChange={(e) => setField({ status: e.target.value })}>
                             <option value="detected">Detected</option>
                             <option value="under_review">Under review</option>
                             <option value="unresolved">Unresolved</option>
@@ -549,7 +612,10 @@ export default function ResponseReport() {
                 <select
                   className="select"
                   value={reviewForm.conclusion}
-                  onChange={(e) => setReviewForm({ ...reviewForm, conclusion: e.target.value })}
+                  onChange={(e) => {
+                    setReviewUnsaved(true);
+                    setReviewForm({ ...reviewForm, conclusion: e.target.value });
+                  }}
                 >
                   <option value="inconclusive">Inconclusive</option>
                   <option value="account_compromise">Account compromise</option>
@@ -565,7 +631,10 @@ export default function ResponseReport() {
                   className="textarea"
                   rows="3"
                   value={reviewForm.notes}
-                  onChange={(e) => setReviewForm({ ...reviewForm, notes: e.target.value })}
+                  onChange={(e) => {
+                    setReviewUnsaved(true);
+                    setReviewForm({ ...reviewForm, notes: e.target.value });
+                  }}
                 />
               </label>
 
@@ -575,7 +644,10 @@ export default function ResponseReport() {
                   className="textarea"
                   rows="2"
                   value={reviewForm.disagreement_justification}
-                  onChange={(e) => setReviewForm({ ...reviewForm, disagreement_justification: e.target.value })}
+                  onChange={(e) => {
+                    setReviewUnsaved(true);
+                    setReviewForm({ ...reviewForm, disagreement_justification: e.target.value });
+                  }}
                 />
               </label>
 
@@ -587,14 +659,15 @@ export default function ResponseReport() {
                       <input
                         type="checkbox"
                         checked={reviewForm.supporting_evidence_ids.includes(ev.id)}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          setReviewUnsaved(true);
                           setReviewForm({
                             ...reviewForm,
                             supporting_evidence_ids: e.target.checked
                               ? [...reviewForm.supporting_evidence_ids, ev.id]
                               : reviewForm.supporting_evidence_ids.filter((x) => x !== ev.id),
-                          })
-                        }
+                          });
+                        }}
                       />
                       <span className="mono">{ev.display_id}</span> {ev.original_filename}
                     </label>
@@ -698,11 +771,7 @@ export default function ResponseReport() {
           <div className="filter-toolbar">
             <label className="check-row" style={{ fontSize: 12 }}>
               Report type
-              <select
-                className="select"
-                value={reportType}
-                onChange={(e) => setReportType(e.target.value)}
-              >
+              <select className="select" value={reportType} onChange={(e) => setReportType(e.target.value)}>
                 <option value="detailed">Detailed forensic report</option>
                 <option value="summary">Investigation summary report</option>
               </select>
@@ -717,20 +786,25 @@ export default function ResponseReport() {
               </select>
             </label>
 
+            <button type="button" className="btn btn-secondary" disabled={previewBusy} onClick={() => loadPreview(reportType)}>
+              {previewBusy ? 'Generating…' : snapshotForThisCase ? 'Refresh preview' : 'Preview report'}
+            </button>
+
+            <button
+              type="button"
+              className="btn"
+              disabled={Boolean(snapshotForThisCase && !hasCurrentMatchingPreview)}
+              onClick={() => downloadReport(reportType, hasCurrentMatchingPreview)}
+            >
+              {hasCurrentMatchingPreview ? `Download previewed ${reportType} PDF` : `Generate & download ${reportType} PDF`}
+            </button>
+
             <button
               type="button"
               className="btn btn-secondary"
-              disabled={previewBusy}
-              onClick={() => loadPreview(reportType)}
+              onClick={() => downloadReport(reportType === 'detailed' ? 'summary' : 'detailed', false)}
             >
-              {previewBusy ? 'Generating…' : reportSnapshot ? 'Refresh preview' : 'Preview report'}
-            </button>
-
-            <button type="button" className="btn" onClick={() => downloadReport('detailed')}>
-              Download detailed PDF
-            </button>
-            <button type="button" className="btn btn-secondary" onClick={() => downloadReport('summary')}>
-              Download summary PDF
+              Generate &amp; download {reportType === 'detailed' ? 'summary' : 'detailed'} PDF
             </button>
           </div>
 
@@ -740,23 +814,26 @@ export default function ResponseReport() {
             </div>
           )}
 
-          {snapshotOutdated && (
+          {snapshotForThisCase && (snapshotStale || snapshotTypeMismatch) && (
             <div className="notice-bar warning">
-              Preview snapshot is outdated because case evidence, scope, or review state changed. Click Refresh preview to regenerate a matching snapshot.
+              {snapshotTypeMismatch
+                ? `Displayed preview is ${snapshotForThisCase.reportType}, while ${reportType} is selected. Click Refresh preview to load a matching ${reportType} snapshot.`
+                : 'Displayed preview snapshot is outdated because case evidence, scope, review, or response state changed. Click Refresh preview before downloading it as current.'}
             </div>
           )}
 
-          {reportSnapshot && reportSnapshot.caseId === id ? (
+          {snapshotForThisCase ? (
             <div style={{ display: 'grid', gap: 8 }}>
               <div className="notice-bar info" style={{ fontSize: 11 }}>
                 <span>
-                  Snapshot <span className="mono">{reportSnapshot.snapshotId?.slice(0, 8)}</span> · Rev{' '}
-                  <span className="mono">{reportSnapshot.assessmentRevision}</span> · Status:{' '}
-                  <strong>{reportSnapshot.reviewFreshness}</strong> · Generated{' '}
-                  <span className="mono">{formatUtc(reportSnapshot.generatedAt)}</span>
+                  Snapshot <span className="mono">{snapshotForThisCase.snapshotId?.slice(0, 8)}</span> ·{' '}
+                  <strong>{snapshotForThisCase.reportType}</strong> · Rev{' '}
+                  <span className="mono">{snapshotForThisCase.assessmentRevision}</span> · Status:{' '}
+                  <strong>{snapshotForThisCase.reviewFreshness}</strong> · Generated{' '}
+                  <span className="mono">{formatUtc(snapshotForThisCase.generatedAt)}</span>
                 </span>
                 <a
-                  href={`${API_BASE}/cases/${id}/report?report_type=${reportSnapshot.reportType}&preview=true&snapshot_id=${reportSnapshot.snapshotId}`}
+                  href={`${API_BASE}/cases/${id}/report?report_type=${snapshotForThisCase.reportType}&preview=true&snapshot_id=${snapshotForThisCase.snapshotId}`}
                   target="_blank"
                   rel="noreferrer"
                 >
@@ -770,7 +847,7 @@ export default function ResponseReport() {
                     maxWidth: previewZoom === '85' ? 680 : previewZoom === '100' ? 820 : '100%',
                   }}
                   title="Detailed forensic report preview"
-                  src={reportSnapshot.objectUrl}
+                  src={snapshotForThisCase.objectUrl}
                 />
               </div>
             </div>
